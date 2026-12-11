@@ -1,0 +1,47 @@
+{
+  "name": "uninstagram",
+  "displayName": "Uninstagram",
+  "version": "1.0.0",
+  "description": "Nettoie en masse ton compte Instagram : commentaires, j'aime, messages privés, publications, abonnements, enregistrements — Uninstagram by FroZn.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "FroZn",
+  "homepage": "https://github.com/FroZnito/Uninstagram",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FroZnito/Uninstagram.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FroZnito/Uninstagram/issues"
+  },
+  "userscript": {
+    "namespace": "https://github.com/FroZnito/Uninstagram",
+    "match": [
+      "https://www.instagram.com/*"
+    ],
+    "run-at": "document-start",
+    "grant": "none",
+    "inject-into": "page",
+    "noframes": true
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs --watch --serve",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run test && npm run build",
+    "release": "node scripts/release.mjs"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.11.3",
+    "fflate": "^0.8.3",
+    "preact": "^11.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.4"
+  }
+}
