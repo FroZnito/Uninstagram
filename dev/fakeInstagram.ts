@@ -14,6 +14,10 @@ export interface FakeOptions {
   blockAfter?: number;
   /** Unlikes answer HTTP 500 every N batches even though they went through (0 = never). */
   uncertainEvery?: number;
+  /** /users/{id}/info/ and web_profile_info: 429 for good (what many real accounts get on the web), or never answers. */
+  profileRoutes?: 'ok' | 'throttled' | 'silent';
+  /** /accounts/edit/web_form_data/: 429 for good, never answers, or "log in again". */
+  accountForm?: 'ok' | 'throttled' | 'silent' | 'loggedOut';
 }
 
 const ORIGIN = typeof location !== 'undefined' ? location.origin : 'https://www.instagram.com';
@@ -34,6 +38,8 @@ export const codeOf = (pk: string) => {
   return out;
 };
 
+const PROFILE_ROUTES = /^\/api\/v1\/users\/(\d+\/info|web_profile_info)\/$/;
+const ACCOUNT_FORM = '/api/v1/accounts/edit/web_form_data/';
 const DAY = 86_400_000;
 const WORDS = ['trop beau', 'incroyable 😍', 'mdr', 'grave', 'joli cliché', 'on y retourne quand ?', 'la vibe 🔥', 'ok', 'bravo !', 'félicitations 🎉', 'jpp 😂', 'magnifique'];
 const NAMES = ['lea.photo', 'tom_travel', 'cuisine.maison', 'nasa', 'chat.mignon', 'ju.lie', 'max_sport', 'paris.vibes', 'design.daily', 'music.zone', 'sam.ski', 'ines_art'];
@@ -237,10 +243,16 @@ export function createFakeInstagram(opts: FakeOptions) {
       }
     }
     let m: RegExpExecArray | null;
+    const throttled = () => new Response('<!DOCTYPE html><title>Page not available</title>', { status: 429, headers: { 'content-type': 'text/html' } });
+    if (opts.profileRoutes === 'throttled' && PROFILE_ROUTES.test(path)) return throttled();
+    if (path === ACCOUNT_FORM) {
+      if (opts.accountForm === 'throttled') return throttled();
+      if (opts.accountForm === 'loggedOut') return json({ message: 'login_required', status: 'fail' }, 401);
+    }
     if ((m = /^\/api\/v1\/users\/(\d+)\/info\/$/.exec(path))) {
       return m[1] === me.pk ? json({ user: { ...userJson(me), follower_count: followers.size, following_count: following.size }, status: 'ok' }) : json({ message: 'not found', status: 'fail' }, 404);
     }
-    if (path === '/api/v1/accounts/edit/web_form_data/') return json({ form_data: { username: me.username }, status: 'ok' });
+    if (path === ACCOUNT_FORM) return json({ form_data: { username: me.username }, status: 'ok' });
     if (path === '/api/v1/users/web_profile_info/') {
       const name = url.searchParams.get('username');
       const u = name === me.username ? me : users.find(x => x.username === name);
@@ -307,6 +319,9 @@ export function createFakeInstagram(opts: FakeOptions) {
     const headers = new Headers(init.headers);
     await new Promise(r => setTimeout(r, opts.latency * (0.6 + Math.random() * 0.8)));
     if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if ((opts.profileRoutes === 'silent' && PROFILE_ROUTES.test(url.pathname)) || (opts.accountForm === 'silent' && url.pathname === ACCOUNT_FORM)) {
+      return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
+    }
     if (url.pathname.startsWith('/your_activity/')) return new Response(ACTIVITY_HTML, { headers: { 'content-type': 'text/html' } });
     if (url.pathname === '/async/wbloks/fetch/') return handleBloks(url, new URLSearchParams(String(init.body ?? '')));
     return handleRest(method, url, headers);

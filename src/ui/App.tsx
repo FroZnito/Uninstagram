@@ -5,7 +5,7 @@ import {
   buildTargets, deletePreviewSelection, dismissToast, packageMatches, pause, resume, startClean, startPackageClean, stop,
   TYPE_TO_CONFIRM_ABOVE,
 } from './controller';
-import { CATEGORY_ICON, categoryLabel, safeImage } from './format';
+import { accountName, CATEGORY_ICON, categoryLabel, safeImage } from './format';
 import * as S from './state';
 import { APP_NAME, AUTHOR, BRAND, SHORTCUT_LABEL } from './constants';
 import { Icon, type IconName } from './components/Icon';
@@ -144,7 +144,7 @@ function AccountChip() {
   const me = S.ig.me.value;
   const state = S.ig.state.value;
   const color = state === 'ok' ? 'var(--success)' : state === 'missing' ? 'var(--danger)' : 'var(--warn)';
-  const name = me?.username ? `@${me.username}` : '—';
+  const name = accountName(me);
   return (
     <div class="account" onClick={() => (S.ui.tab.value = 'settings')} title={me ? t('account.as', { name }) : t(`account.${state}`)}>
       <Avatar url={safeImage(me?.profile_pic_url)} name={me?.username || '?'} size="sm" icon={me ? undefined : 'user'} />

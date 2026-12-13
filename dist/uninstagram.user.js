@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name           Uninstagram
 // @namespace      https://github.com/FroZnito/Uninstagram
-// @version        1.0.0
+// @version        1.0.1
 // @description    Nettoie en masse ton compte Instagram : commentaires, j'aime, messages privés, publications, abonnements, enregistrements — Uninstagram by FroZn.
 // @description:en Bulk clean your Instagram account: comments, likes, DMs, posts, follows, saved posts — Uninstagram by FroZn.
 // @author         FroZn
@@ -1586,6 +1586,7 @@
     "theme.light": "Light",
     "log.ready": "{brand} v{version} ready — {shortcut} to open.",
     "log.loggedIn": "Logged in as {name}.",
+    "log.noAccountName": "Account recognised by its id, Instagram did not give its name ({reason}).",
     "log.item": "{what} {who}: {text}",
     "log.paused": "Paused.",
     "log.resumed": "Resumed.",
@@ -1953,6 +1954,7 @@
     "theme.light": "Clair",
     "log.ready": "{brand} v{version} prêt — {shortcut} pour ouvrir.",
     "log.loggedIn": "Connecté en tant que {name}.",
+    "log.noAccountName": "Compte reconnu par son identifiant, Instagram n’a pas donné son nom ({reason}).",
     "log.item": "{what} {who} : {text}",
     "log.paused": "En pause.",
     "log.resumed": "Reprise.",
@@ -2230,6 +2232,7 @@
     status;
     body;
   };
+  var isFatal = (err2) => err2 instanceof IgApiError && (err2.kind === "login" || err2.kind === "checkpoint" || err2.kind === "blocked");
   var LOGIN_RE = /login_required|not.?logged|log ?in/i;
   var BLOCK_RE = /feedback_required|please wait a few minutes|action.?blocked|try again later|spam|restrict/i;
   var CHECKPOINT_RE = /checkpoint_required|challenge_required|consent_required/i;
@@ -2384,7 +2387,7 @@
       this.stats.avgPing = this.stats.avgPing ? Math.round(this.stats.avgPing * 0.85 + ms * 0.15) : ms;
     }
     /** fetch with retries on network errors, 5xx and 429. Returns the final response. */
-    async send(route, url, init, signal, maxRetries, tolerate5xx = false) {
+    async send(route, url, init, signal, maxRetries, tolerate5xx = false, maxRateLimits = 6) {
       let failures = 0;
       let limits = 0;
       for (; ; ) {
@@ -2404,12 +2407,12 @@
         this.stats.requests++;
         this.recordPing(this.now() - started);
         if (resp.status === 429) {
+          if (++limits > maxRateLimits) throw new IgApiError("rate", 429, "Rate limited too many times in a row");
           const retryAfter = Number(resp.headers.get("retry-after"));
-          const waitMs = retryAfter > 0 ? retryAfter * 1e3 + 500 : Math.min(15 * 6e4, 6e4 * 2 ** limits);
+          const waitMs = retryAfter > 0 ? retryAfter * 1e3 + 500 : Math.min(15 * 6e4, 6e4 * 2 ** (limits - 1));
           this.stats.rateLimits++;
           this.stats.rateLimitedMs += waitMs;
           this.cfg.hooks?.onRateLimit?.({ waitMs, route });
-          if (++limits > 6) throw new IgApiError("rate", 429, "Rate limited too many times in a row");
           await this.sleep(waitMs, signal);
           continue;
         }
@@ -2440,7 +2443,7 @@
         body = new URLSearchParams(opts.form ?? {}).toString();
       }
       const route = `${method} ${path.replace(/\d{5,}/g, ":id")}`;
-      const resp = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, opts.maxRetries ?? 3);
+      const resp = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, opts.maxRetries ?? 3, false, opts.maxRateLimits);
       if (/\/accounts\/login|\/challenge\//.test(resp.url)) {
         throw new IgApiError(/challenge/.test(resp.url) ? "checkpoint" : "login", resp.status, "Redirected to login");
       }
@@ -2542,9 +2545,22 @@
       }, signal, { tolerate5xx: true });
     }
     // ---- account ---------------------------------------------------------------------------
-    async userInfo(userId, signal) {
-      const res = await this.rest("GET", `/api/v1/users/${userId}/info/`, { signal, maxRetries: 1 });
-      return { ...res.user, pk: String(res.user.pk ?? userId) };
+    /**
+     * Name of the logged-in account. One try per route and no waiting: the id in the cookies is
+     * enough to work, and /users/{id}/info/ answers 429 for good to many accounts on the web.
+     */
+    async ownAccount(userId, signal) {
+      const once = { signal, maxRetries: 0, maxRateLimits: 0 };
+      try {
+        const res2 = await this.rest("GET", "/api/v1/accounts/edit/web_form_data/", once);
+        const form = res2?.form_data;
+        if (form?.username) return { pk: userId, username: form.username, full_name: form.first_name || void 0 };
+      } catch (err2) {
+        if (signal?.aborted || isFatal(err2)) throw err2;
+      }
+      const res = await this.rest("GET", `/api/v1/users/${userId}/info/`, once);
+      if (!res.user?.username) throw new IgApiError("drift", 200, "No account name in the answer");
+      return { ...res.user, pk: userId };
     }
     async userByUsername(username, signal) {
       const res = await this.rest("GET", "/api/v1/users/web_profile_info/", { query: { username }, signal, maxRetries: 1 });
@@ -2560,11 +2576,6 @@
         follower_count: u4.edge_followed_by?.count,
         following_count: u4.edge_follow?.count
       };
-    }
-    /** Username of the logged-in account when /users/{id}/info/ is not available. */
-    async editFormUsername(signal) {
-      const res = await this.rest("GET", "/api/v1/accounts/edit/web_form_data/", { signal, maxRetries: 1 });
-      return res?.form_data?.username ?? null;
     }
     // ---- lists -----------------------------------------------------------------------------
     following(userId, maxId, signal) {
@@ -4687,7 +4698,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   }
 
   // src/ui/constants.ts
-  var VERSION = true ? "1.0.0" : "dev";
+  var VERSION = true ? "1.0.1" : "dev";
   var APP_NAME = "Uninstagram";
   var AUTHOR = "FroZn";
   var BRAND = `${APP_NAME} by ${AUTHOR}`;
@@ -4727,6 +4738,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const pad2 = (n3) => String(n3).padStart(2, "0");
     return `${d4.getFullYear()}-${pad2(d4.getMonth() + 1)}-${pad2(d4.getDate())}T${pad2(d4.getHours())}:${pad2(d4.getMinutes())}`;
   }
+  var accountName = (me) => !me ? "—" : me.username ? `@${me.username}` : `ID ${me.pk}`;
   var safeLink = (url) => url && /^https:\/\/(?:www\.)?instagram\.com\//i.test(url) ? url : null;
   var safeImage = (url) => url && /^https:\/\/[^/]*(?:cdninstagram\.com|fbcdn\.net)\//i.test(url) ? url : null;
 
@@ -4977,50 +4989,52 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const adaptive = settings.value.adaptive;
     if (engine.isActive) engine.updateSpeed(listDelay, actionDelay, adaptive);
   });
-  var checking = false;
+  var LOOKUP_TIMEOUT = 15e3;
+  var lookup = null;
+  var refusedId = null;
+  var signedOut = () => r3(() => {
+    ig.me.value = null;
+    ig.state.value = "missing";
+  });
   async function refreshAccount(force = false) {
-    if (checking) return false;
     const id = sessionUserId();
     if (!id) {
-      r3(() => {
-        ig.me.value = null;
-        ig.state.value = "missing";
-      });
+      lookup?.abort();
+      lookup = refusedId = null;
+      signedOut();
       return false;
     }
-    if (!force && ig.me.value?.pk === id && ig.state.value === "ok") return true;
-    checking = true;
+    if (!force) {
+      if (id === refusedId) return false;
+      if (ig.me.value?.pk === id && ig.state.value === "ok") return true;
+    }
+    refusedId = null;
+    r3(() => {
+      if (ig.me.value?.pk !== id) ig.me.value = { pk: id, username: "" };
+      ig.state.value = "ok";
+    });
+    lookup?.abort();
+    const current = lookup = new AbortController();
+    const timer = setTimeout(() => current.abort(), LOOKUP_TIMEOUT);
     try {
-      let me;
-      try {
-        me = await api.userInfo(id);
-      } catch (err2) {
-        if (err2 instanceof IgApiError && err2.kind === "login") throw err2;
-        const username = await api.editFormUsername().catch(() => null);
-        me = username ? { ...await api.userByUsername(username).catch(() => ({ pk: id, username })), pk: id } : { pk: id, username: "" };
-      }
-      r3(() => {
-        ig.me.value = me;
-        ig.state.value = "ok";
-      });
-      log("success", "log.loggedIn", { name: me.username ? `@${me.username}` : id });
-      return true;
+      const me = await api.ownAccount(id, current.signal);
+      if (lookup === current) ig.me.value = me;
     } catch (err2) {
-      if (err2 instanceof IgApiError && err2.kind === "login") {
-        r3(() => {
-          ig.me.value = null;
-          ig.state.value = "missing";
-        });
+      if (lookup === current && err2 instanceof IgApiError && err2.kind === "login" && (err2.body || err2.status === 401)) {
+        lookup = null;
+        refusedId = id;
+        signedOut();
         return false;
       }
-      r3(() => {
-        ig.me.value = { pk: id, username: "" };
-        ig.state.value = "ok";
-      });
-      return true;
+      if (lookup === current) log("debug", "log.noAccountName", { reason: err2.message });
     } finally {
-      checking = false;
+      clearTimeout(timer);
     }
+    if (lookup !== current) return ig.state.value === "ok";
+    lookup = null;
+    const name = ig.me.value?.username;
+    log("success", "log.loggedIn", { name: name ? `@${name}` : `ID ${id}` });
+    return true;
   }
   function initInstagram() {
     watchLocation((loc) => {
@@ -6957,7 +6971,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       /* @__PURE__ */ a4("div", { class: "row", children: [
         /* @__PURE__ */ a4(Avatar, { url: safeImage(me?.profile_pic_url), name: me?.username || "?", size: "lg", icon: me ? void 0 : "user" }),
         /* @__PURE__ */ a4("div", { class: "grow", children: [
-          /* @__PURE__ */ a4("b", { class: "priv", children: me?.username ? `@${me.username}` : "—" }),
+          /* @__PURE__ */ a4("b", { class: "priv", children: accountName(me) }),
           me?.full_name && /* @__PURE__ */ a4("div", { class: "small priv", children: me.full_name }),
           /* @__PURE__ */ a4("div", { class: "hint", children: [
             state === "ok" ? /* @__PURE__ */ a4("span", { class: "pill success", children: [
@@ -7093,7 +7107,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const me = ig.me.value;
     const state = ig.state.value;
     const color = state === "ok" ? "var(--success)" : state === "missing" ? "var(--danger)" : "var(--warn)";
-    const name = me?.username ? `@${me.username}` : "—";
+    const name = accountName(me);
     return /* @__PURE__ */ a4("div", { class: "account", onClick: () => ui.tab.value = "settings", title: me ? t4("account.as", { name }) : t4(`account.${state}`), children: [
       /* @__PURE__ */ a4(Avatar, { url: safeImage(me?.profile_pic_url), name: me?.username || "?", size: "sm", icon: me ? void 0 : "user" }),
       /* @__PURE__ */ a4("div", { class: "who", children: [

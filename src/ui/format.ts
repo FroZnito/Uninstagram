@@ -49,6 +49,10 @@ export function daysAgoLocal(days: number): string {
 }
 
 /** Only https images from Instagram's CDN are shown (privacy mode blurs them). */
+/** The @ when Instagram gave it, otherwise the id from the session: either way the account is known. */
+export const accountName = (me: { pk: string; username: string } | null) =>
+  !me ? '—' : me.username ? `@${me.username}` : `ID ${me.pk}`;
+
 /** Links shown in the window: only instagram.com over https (export files can be edited by anyone). */
 export const safeLink = (url: string | null | undefined) =>
   url && /^https:\/\/(?:www\.)?instagram\.com\//i.test(url) ? url : null;

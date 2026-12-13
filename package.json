@@ -1,7 +1,7 @@
 {
   "name": "uninstagram",
   "displayName": "Uninstagram",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Nettoie en masse ton compte Instagram : commentaires, j'aime, messages privés, publications, abonnements, enregistrements — Uninstagram by FroZn.",
   "private": true,
   "type": "module",

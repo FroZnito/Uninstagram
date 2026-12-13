@@ -182,7 +182,8 @@ Une fois l'export importé, l'onglet affiche ton activité façon « Wrapped »,
 ## 9. Paramètres
 
 ### Compte
-Ton compte détecté, avec ses abonnés et abonnements, et un bouton **Actualiser**.
+Ton compte détecté et un bouton **Actualiser**. Si Instagram ne donne pas ton @, c'est ton identifiant (`ID 123…`) qui
+s'affiche : ça n'empêche rien.
 
 ### Vitesse
 - **Prudente** (6 s entre deux actions), **Équilibrée** (3,5 s, par défaut), **Rapide** (2 s) ou **Personnalisée**.

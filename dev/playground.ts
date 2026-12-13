@@ -14,6 +14,9 @@ const fake = createFakeInstagram({
   flakyEvery: Number(params.get('flaky') ?? 4),
   uncertainEvery: Number(params.get('uncertain') ?? 3),
   blockAfter: Number(params.get('block') ?? 0),
+  // Like many real accounts: the profile routes answer 429 for good. ?profiles=ok to let them through.
+  profileRoutes: params.get('profiles') === 'ok' ? 'ok' : 'throttled',
+  accountForm: (params.get('account') ?? 'ok') as 'ok' | 'throttled' | 'silent' | 'loggedOut',
 });
 
 // The session cookies the script reads (sessionid itself is HttpOnly on the real site).

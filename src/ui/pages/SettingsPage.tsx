@@ -1,7 +1,7 @@
 import { fmt, t } from '../../i18n';
 import { requestNotificationPermission } from '../../platform/notify';
 import { refreshAccount, speedValues, toast } from '../controller';
-import { safeImage } from '../format';
+import { accountName, safeImage } from '../format';
 import * as S from '../state';
 import { APP_NAME, AUTHOR, REPO_URL, SHORTCUT_LABEL, VERSION } from '../constants';
 import { Icon } from '../components/Icon';
@@ -168,7 +168,7 @@ function AccountCard() {
       <div class="row">
         <Avatar url={safeImage(me?.profile_pic_url)} name={me?.username || '?'} size="lg" icon={me ? undefined : 'user'} />
         <div class="grow">
-          <b class="priv">{me?.username ? `@${me.username}` : '—'}</b>
+          <b class="priv">{accountName(me)}</b>
           {me?.full_name && <div class="small priv">{me.full_name}</div>}
           <div class="hint">
             {state === 'ok' ? (

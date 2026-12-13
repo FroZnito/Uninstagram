@@ -84,6 +84,8 @@ interface RestOptions {
   form?: Record<string, string>;
   signal?: AbortSignal;
   maxRetries?: number;
+  /** How many 429 answers to wait out before giving up (default 6: up to about 45 minutes). */
+  maxRateLimits?: number;
 }
 
 const LOGIN_RE = /login_required|not.?logged|log ?in/i;
@@ -285,7 +287,7 @@ export class InstagramApi {
   }
 
   /** fetch with retries on network errors, 5xx and 429. Returns the final response. */
-  private async send(route: string, url: string, init: RequestInit, signal: AbortSignal | undefined, maxRetries: number, tolerate5xx = false) {
+  private async send(route: string, url: string, init: RequestInit, signal: AbortSignal | undefined, maxRetries: number, tolerate5xx = false, maxRateLimits = 6) {
     let failures = 0;
     let limits = 0;
     for (;;) {
@@ -306,12 +308,12 @@ export class InstagramApi {
       this.recordPing(this.now() - started);
 
       if (resp.status === 429) {
+        if (++limits > maxRateLimits) throw new IgApiError('rate', 429, 'Rate limited too many times in a row');
         const retryAfter = Number(resp.headers.get('retry-after'));
-        const waitMs = retryAfter > 0 ? retryAfter * 1000 + 500 : Math.min(15 * 60_000, 60_000 * 2 ** limits);
+        const waitMs = retryAfter > 0 ? retryAfter * 1000 + 500 : Math.min(15 * 60_000, 60_000 * 2 ** (limits - 1));
         this.stats.rateLimits++;
         this.stats.rateLimitedMs += waitMs;
         this.cfg.hooks?.onRateLimit?.({ waitMs, route });
-        if (++limits > 6) throw new IgApiError('rate', 429, 'Rate limited too many times in a row');
         await this.sleep(waitMs, signal);
         continue;
       }
@@ -344,7 +346,7 @@ export class InstagramApi {
       body = new URLSearchParams(opts.form ?? {}).toString();
     }
     const route = `${method} ${path.replace(/\d{5,}/g, ':id')}`;
-    const resp = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, opts.maxRetries ?? 3);
+    const resp = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, opts.maxRetries ?? 3, false, opts.maxRateLimits);
     if (/\/accounts\/login|\/challenge\//.test(resp.url)) {
       throw new IgApiError(/challenge/.test(resp.url) ? 'checkpoint' : 'login', resp.status, 'Redirected to login');
     }
@@ -454,9 +456,22 @@ export class InstagramApi {
 
   // ---- account ---------------------------------------------------------------------------
 
-  async userInfo(userId: string, signal?: AbortSignal): Promise<IgUser> {
-    const res = await this.rest<{ user: IgUser }>('GET', `/api/v1/users/${userId}/info/`, { signal, maxRetries: 1 });
-    return { ...res.user, pk: String(res.user.pk ?? userId) };
+  /**
+   * Name of the logged-in account. One try per route and no waiting: the id in the cookies is
+   * enough to work, and /users/{id}/info/ answers 429 for good to many accounts on the web.
+   */
+  async ownAccount(userId: string, signal?: AbortSignal): Promise<IgUser> {
+    const once = { signal, maxRetries: 0, maxRateLimits: 0 };
+    try {
+      const res = await this.rest<any>('GET', '/api/v1/accounts/edit/web_form_data/', once);
+      const form = res?.form_data;
+      if (form?.username) return { pk: userId, username: form.username, full_name: form.first_name || undefined };
+    } catch (err) {
+      if (signal?.aborted || isFatal(err)) throw err;
+    }
+    const res = await this.rest<{ user?: IgUser }>('GET', `/api/v1/users/${userId}/info/`, once);
+    if (!res.user?.username) throw new IgApiError('drift', 200, 'No account name in the answer');
+    return { ...res.user, pk: userId };
   }
 
   async userByUsername(username: string, signal?: AbortSignal): Promise<IgUser & { follower_count?: number; following_count?: number }> {
@@ -473,12 +488,6 @@ export class InstagramApi {
       follower_count: u.edge_followed_by?.count,
       following_count: u.edge_follow?.count,
     };
-  }
-
-  /** Username of the logged-in account when /users/{id}/info/ is not available. */
-  async editFormUsername(signal?: AbortSignal): Promise<string | null> {
-    const res = await this.rest<any>('GET', '/api/v1/accounts/edit/web_form_data/', { signal, maxRetries: 1 });
-    return res?.form_data?.username ?? null;
   }
 
   // ---- lists -----------------------------------------------------------------------------

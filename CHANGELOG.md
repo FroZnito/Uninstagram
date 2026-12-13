@@ -2,6 +2,14 @@
 
 Toutes les évolutions notables d'Uninstagram by FroZn.
 
+## [1.0.1] — 2026-12-13
+
+### Corrections
+- **Détection du compte** : l'outil restait bloqué sur « Recherche du compte… » quand Instagram limitait la lecture du
+  profil (réponse 429, fréquente sur le web). Le compte est maintenant reconnu tout de suite grâce à la session, et le @
+  est cherché ensuite, sans jamais bloquer.
+- Session expirée : Instagram n'est plus interrogé toutes les 4 secondes en attendant la reconnexion.
+
 ## [1.0.0] — 2026-12-11
 
 Première version.

@@ -357,6 +357,7 @@ export const fr = {
 
   'log.ready': '{brand} v{version} prêt — {shortcut} pour ouvrir.',
   'log.loggedIn': 'Connecté en tant que {name}.',
+  'log.noAccountName': 'Compte reconnu par son identifiant, Instagram n’a pas donné son nom ({reason}).',
   'log.item': '{what} {who} : {text}',
   'log.paused': 'En pause.',
   'log.resumed': 'Reprise.',

@@ -359,6 +359,7 @@ export const en: Record<I18nKey, string> = {
 
   'log.ready': '{brand} v{version} ready — {shortcut} to open.',
   'log.loggedIn': 'Logged in as {name}.',
+  'log.noAccountName': 'Account recognised by its id, Instagram did not give its name ({reason}).',
   'log.item': '{what} {who}: {text}',
   'log.paused': 'Paused.',
   'log.resumed': 'Resumed.',

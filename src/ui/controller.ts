@@ -122,53 +122,58 @@ effect(() => {
 
 // ---- account ----------------------------------------------------------------------------
 
-let checking = false;
+const LOOKUP_TIMEOUT = 15_000;
+let lookup: AbortController | null = null;
+/** Account Instagram asked to log in again: left alone until the cookies change or the user clicks. */
+let refusedId: string | null = null;
+
+const signedOut = () => batch(() => {
+  S.ig.me.value = null;
+  S.ig.state.value = 'missing';
+});
 
 export async function refreshAccount(force = false): Promise<boolean> {
-  if (checking) return false;
   const id = sessionUserId();
   if (!id) {
-    batch(() => {
-      S.ig.me.value = null;
-      S.ig.state.value = 'missing';
-    });
+    lookup?.abort();
+    lookup = refusedId = null;
+    signedOut();
     return false;
   }
-  if (!force && S.ig.me.value?.pk === id && S.ig.state.value === 'ok') return true;
-  checking = true;
+  if (!force) {
+    if (id === refusedId) return false;
+    if (S.ig.me.value?.pk === id && S.ig.state.value === 'ok') return true;
+  }
+  refusedId = null;
+  // The cookies say who is logged in and that is all a run needs: be ready now, look the name up after.
+  batch(() => {
+    if (S.ig.me.value?.pk !== id) S.ig.me.value = { pk: id, username: '' };
+    S.ig.state.value = 'ok';
+  });
+
+  lookup?.abort();
+  const current = (lookup = new AbortController());
+  const timer = setTimeout(() => current.abort(), LOOKUP_TIMEOUT);
   try {
-    let me: S.Me;
-    try {
-      me = await api.userInfo(id);
-    } catch (err) {
-      if (err instanceof IgApiError && err.kind === 'login') throw err;
-      // /users/{id}/info/ is sometimes refused on the web: fall back to the profile page data.
-      const username = await api.editFormUsername().catch(() => null);
-      me = username ? { ...(await api.userByUsername(username).catch(() => ({ pk: id, username }))), pk: id } : { pk: id, username: '' };
-    }
-    batch(() => {
-      S.ig.me.value = me;
-      S.ig.state.value = 'ok';
-    });
-    log('success', 'log.loggedIn', { name: me.username ? `@${me.username}` : id });
-    return true;
+    const me = await api.ownAccount(id, current.signal);
+    if (lookup === current) S.ig.me.value = me;
   } catch (err) {
-    if (err instanceof IgApiError && err.kind === 'login') {
-      batch(() => {
-        S.ig.me.value = null;
-        S.ig.state.value = 'missing';
-      });
+    // Only a clear "log in again" counts: an HTML page that mentions the login screen proves nothing.
+    if (lookup === current && err instanceof IgApiError && err.kind === 'login' && (err.body || err.status === 401)) {
+      lookup = null;
+      refusedId = id;
+      signedOut();
       return false;
     }
-    // Network hiccup: the cookies say we're logged in, keep going with the bare id.
-    batch(() => {
-      S.ig.me.value = { pk: id, username: '' };
-      S.ig.state.value = 'ok';
-    });
-    return true;
+    if (lookup === current) log('debug', 'log.noAccountName', { reason: (err as Error).message });
   } finally {
-    checking = false;
+    clearTimeout(timer);
   }
+  if (lookup !== current) return S.ig.state.value === 'ok';
+  lookup = null;
+  const name = S.ig.me.value?.username;
+  log('success', 'log.loggedIn', { name: name ? `@${name}` : `ID ${id}` });
+  return true;
 }
 
 export function initInstagram() {
