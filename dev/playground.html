@@ -26,14 +26,20 @@
     .dm-scroll { flex: 1; overflow-y: auto; padding: 12px 20px; }
     .dm-rows { display: flex; flex-direction: column; gap: 4px; }
     .dm-row { padding: 1px 0; }
-    .dm-line { align-items: center; gap: 6px; }
-    .bubble { background: var(--bubble); padding: 8px 12px; border-radius: 18px; max-width: 60%; }
+    .dm-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .dm-line.mine { flex-direction: row-reverse; }
+    .dm-line article, .dm-line [role=article] { max-width: 70%; }
+    .dm-date { flex-basis: 100%; }
+    .dm-date, .notice { text-align: center; color: var(--muted); font-size: 11px; }
+    .dm-trigger { height: 1px; }
+    .dm-header { display: flex; gap: 12px; align-items: baseline; }
+    .bubble { background: var(--bubble); padding: 8px 12px; border-radius: 18px; }
     .bubble.mine { background: var(--mine); color: #fff; }
     .dm-more { cursor: pointer; color: var(--muted); padding: 2px 6px; border-radius: 50%; }
     .dm-more:hover { background: var(--bubble); }
     .dm-menu { position: fixed; z-index: 50; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 6px; min-width: 150px; box-shadow: 0 4px 20px rgba(0,0,0,.15); }
-    .dm-menu [role=menuitem] { padding: 8px 12px; border-radius: 6px; cursor: pointer; }
-    .dm-menu [role=menuitem]:hover { background: var(--bubble); }
+    .dm-menu .dm-entry { padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+    .dm-menu .dm-entry:hover { background: var(--bubble); }
     .dm-dialog-wrap { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: grid; place-items: center; z-index: 60; }
     .dm-dialog { background: var(--bg); border-radius: 12px; width: 300px; text-align: center; padding: 20px 0 0; }
     .dm-dialog p { color: var(--muted); padding: 0 20px; }

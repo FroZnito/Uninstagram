@@ -1,6 +1,6 @@
 # Guide d'Uninstagram
 
-**Uninstagram by FroZn** — guide complet d'utilisation (version 1.0).
+**Uninstagram by FroZn** — guide complet d'utilisation (version 1.1).
 
 Uninstagram est un userscript (Tampermonkey / Violentmonkey) qui **nettoie en masse ton compte Instagram** depuis le
 site web : commentaires, j'aime, messages privés, publications, enregistrements, abonnements et abonnés.
@@ -76,10 +76,11 @@ Coche une ou plusieurs catégories. Elles sont traitées l'une après l'autre.
   passe par l'écran « Votre activité » d'Instagram et supprime par lots de 10, comme le bouton « Sélectionner » du site.
   Seuls tes propres commentaires sont concernés.
 - **J'aime** : retire tes j'aime par lots de 25, y compris sur des publications que tu ne retrouverais plus.
-- **Messages privés** *(bêta)* : ouvre d'abord la conversation dans Instagram (Messages). Les MP d'Instagram sont
-  chiffrés : aucune API ne permet de les retirer, alors Uninstagram fait exactement ce que tu ferais, un message à la
-  fois (survol, « Plus », « Annuler l'envoi », confirmation). Garde la conversation ouverte et l'onglet visible
-  pendant le nettoyage. Seuls tes propres messages sont touchés, et ils disparaissent pour tout le monde.
+- **Messages privés** *(bêta)* : ouvre d'abord la conversation dans Instagram (Messages) pour la choisir. Uninstagram lit
+  toute la conversation, garde uniquement les messages dont il est prouvé qu'ils sont de toi, puis les retire un par un
+  pour tout le monde. Une fois lancé, tu peux changer de page dans Instagram : garde seulement l'onglet ouvert.
+  L'aperçu indique s'il est **exact** ou **incomplet** (Instagram n'a pas tout donné), et combien de messages sont
+  laissés de côté : les messages éphémères ou à vue unique, et ceux dont l'auteur n'est pas certain.
 - **Mes publications** *(bêta)* : choisis **Archiver** (masquées de ton profil, restaurables depuis Profil → Archive)
   ou **Supprimer** (elles restent 30 jours dans « Récemment supprimé », puis disparaissent).
 - **Enregistrements** *(bêta)* : vide tes publications enregistrées, collections comprises.
@@ -92,15 +93,17 @@ Coche une ou plusieurs catégories. Elles sont traitées l'une après l'autre.
 - **Contient le texte** : commentaire, légende, message ou nom du compte. Les accents et majuscules sont ignorés.
 - **Expression régulière** : pour les cas avancés, par exemple `/^(ok|lol)$/i`.
 - **Comptes à garder** : jamais touchés (leurs publications, ta conversation avec eux, ton abonnement). Sépare-les par
-  des virgules : `@ami, famille.officielle`. Les liens de profil fonctionnent aussi.
+  des virgules : `@ami, famille.officielle`. Les liens de profil fonctionnent aussi, même partagés depuis l'application.
+  Si un nom est illisible, il s'affiche en rouge et rien ne démarre tant qu'il n'est pas corrigé.
 - **Uniquement ces comptes** : laisse vide pour tous.
 - **Type de publication** : photo, vidéo, reel, carrousel (pour les j'aime, publications et enregistrements).
 - **Période** : *Après* / *Avant*, ou un raccourci *Plus vieux que 7 jours / 30 jours / 1 an / 2 ans*, recalculé à
   chaque lancement (idéal pour les règles automatiques). Pour les commentaires et j'aime, c'est Instagram lui-même qui
-  applique la période (date du commentaire, date du j'aime). Les messages privés n'affichent pas leur date : une
-  période les ferait tous ignorer.
+  applique la période (date du commentaire, date du j'aime). Pour les messages privés, c'est la date d'envoi exacte.
 - **Commencer par les plus anciens** : commentaires et j'aime.
-- **Seulement ceux qui ne me suivent pas** : Uninstagram lit d'abord tes abonnés pour savoir qui te suit en retour.
+- **Seulement ceux qui ne me suivent pas** : Uninstagram lit d'abord tes abonnés pour savoir qui te suit en retour. S'il
+  n'arrive pas à les lire en entier, il ne se désabonne de personne. Si tu nettoies aussi tes abonnés, ils ne sont
+  retirés qu'une fois les abonnements traités en entier.
 - **Ignorer les comptes certifiés**.
 
 Par prudence, un élément **sans date** n'est jamais nettoyé quand une période est définie.
@@ -113,13 +116,25 @@ préréglage les réapplique.
 ### Aperçu, nettoyage et confirmation
 
 - **Aperçu** liste tout ce qui correspond sans rien modifier. Tu peux décocher des éléments pendant la recherche, puis
-  **Nettoyer la sélection**, ou exporter la liste.
+  **Nettoyer la sélection**, ou exporter la liste. Si tu l'arrêtes en route, un bandeau rappelle que la liste est partielle.
 - **Nettoyer** demande une confirmation avec le nombre estimé d'éléments. Pour les abonnements, les abonnés, la
   suppression de publications ou plus de 500 éléments, il faut taper **NETTOYER**.
 - Pendant le nettoyage : **Pause**, **Reprendre**, **Arrêter**. La vitesse se règle en direct dans Paramètres.
-- Après les commentaires et j'aime, Uninstagram relit « Votre activité » (**passes de vérification**) et réessaie
-  ce qui serait revenu : Instagram « oublie » parfois un élément d'un lot.
-- Si la page est rechargée en plein nettoyage, un bandeau propose de **reprendre** là où tu en étais.
+- Après les commentaires, j'aime et messages privés, Uninstagram relit tout (**passes de vérification**) et réessaie
+  ce qui serait revenu : Instagram « oublie » parfois un élément d'un lot. Ce qui est toujours là à la fin est compté
+  comme un échec.
+- **« Incomplet »** à la fin : rien n'a pu être nettoyé, Instagram a bloqué l'action, ou il n'a pas tout donné à lire. Le
+  bandeau dit laquelle de ces raisons ; relance plus tard pour le reste.
+- **Ce que tu ajoutes pendant le nettoyage** (publication, j'aime, message, abonnement…) n'en fait pas partie. Si la liste
+  des abonnements, des abonnés ou des enregistrements ne peut pas être lue au départ, cette catégorie est marquée en échec
+  plutôt que relue plus tard avec tes ajouts.
+- Si la page est rechargée en plein nettoyage, un bandeau propose de **reprendre** là où tu en étais, sur le même compte.
+  Ce que tu as publié ou aimé entre-temps n'est pas touché. Instagram ne date ni les abonnements, ni les abonnés, ni les
+  enregistrements : si leur liste doit être relue, une confirmation te prévient que les ajouts récents partiront aussi.
+  Les messages privés ne sont jamais enregistrés : refais un
+  aperçu. Une sélection de plus de 5000 éléments n'est pas gardée en entier, et le bandeau dit combien il en manque. Un
+  seul nettoyage interrompu est gardé : en lancer un autre prend sa place, et la confirmation te prévient.
+- **Un seul nettoyage à la fois** : si un autre onglet Instagram en fait déjà un, attends sa fin ou arrête-le là-bas.
 
 ## 5. Onglet Automatique
 
@@ -130,13 +145,16 @@ onglet Instagram est ouvert.
    activité récente.
 2. Dans **Automatique**, donne un nom, choisis la fréquence, coche la case de confirmation et crée la règle.
 
-Chaque règle se met en pause, se lance à la main ou se supprime en un clic, et affiche son dernier résultat.
-L'interrupteur général les met toutes en pause. Les règles ne s'exécutent que dans un seul onglet à la fois, attendent
-90 secondes après le chargement de la page et ne démarrent jamais pendant un nettoyage manuel.
+Chaque règle est liée au compte avec lequel tu l'as créée : elle ne tourne jamais sur un autre. Les règles créées avant la
+version 1.1 sont en pause depuis la mise à jour : réactive-les pour les lier au compte connecté.
 
-Les messages privés ne peuvent pas être nettoyés automatiquement (la conversation doit être ouverte).
-Si Instagram bloque une action ou demande de confirmer ton identité, **les règles se désactivent d'elles-mêmes** et une
-notification te prévient.
+Chaque règle se met en pause, se lance à la main ou se supprime en un clic, et affiche son dernier résultat.
+L'interrupteur général les met toutes en pause, dans tous les onglets. Les règles ne s'exécutent que dans un seul onglet à
+la fois, attendent 90 secondes après le chargement de la page et ne démarrent jamais pendant un autre nettoyage.
+
+Les messages privés ne peuvent pas être nettoyés automatiquement (il faut choisir une conversation).
+Si Instagram bloque une action ou demande de confirmer ton identité, même pendant un nettoyage lancé à la main, **les règles
+se désactivent d'elles-mêmes** et une notification te prévient.
 
 ## 6. Onglet Données
 
@@ -156,8 +174,10 @@ ordinateur, et seuls les fichiers utiles sont décompressés (pas les photos ni 
 
 Coche **Retirer les j'aime**, **Retirer des enregistrements** ou **Se désabonner** : le nombre d'éléments qui
 correspondent à tes filtres de l'onglet Nettoyage est affiché. **Aperçu** puis **Nettoyer** fonctionnent comme
-d'habitude. Pour les abonnements, chaque nom est recherché sur Instagram avant le désabonnement ; un compte supprimé
-est simplement ignoré.
+d'habitude. Si l'export vient d'un autre compte que celui connecté, ou si on ne peut pas le savoir, une confirmation te le
+rappelle. Pour les abonnements, chaque nom est recherché sur Instagram avant le désabonnement ; un compte supprimé est
+simplement ignoré, et un compte certifié aussi si tu as demandé à les épargner. Avec « Seulement ceux qui ne me suivent
+pas », tes abonnés du moment sont relus avant de commencer, car l'export peut dater.
 
 Les commentaires et messages de l'export n'ont pas d'identifiant utilisable : ils servent aux statistiques.
 
@@ -188,12 +208,15 @@ s'affiche : ça n'empêche rien.
 ### Vitesse
 - **Prudente** (6 s entre deux actions), **Équilibrée** (3,5 s, par défaut), **Rapide** (2 s) ou **Personnalisée**.
 - Les abonnements et abonnés vont 4 fois plus lentement, les publications 2 fois.
+- Les messages privés ont leur propre rythme : environ un message toutes les 4 s en Prudente, 1,5 s en Équilibrée et 1 s
+  en Rapide, jamais moins de 0,8 s.
 - **Vitesse adaptative** : ralentit dès qu'Instagram freine, puis réaccélère.
-- **Tentatives par action** et **Passes de vérification** (commentaires et j'aime).
+- **Tentatives par action** et **Passes de vérification** (commentaires, j'aime et messages privés).
 
 ### Pauses de sécurité
 Une pause toutes les N actions (150 par défaut) pendant N minutes (10 par défaut). Recommandé : toutes les 100 à 200
-actions. Sans pause, les longs nettoyages finissent souvent bloqués.
+actions. Sans pause, les longs nettoyages finissent souvent bloqués. Les messages privés ont des pauses plus courtes :
+30 secondes tous les 50 messages et 3 minutes tous les 250. Régler les pauses sur 0 action les coupe toutes.
 
 ### Sécurité
 Demander une confirmation, **mode confidentialité** (floute textes, noms et images, pratique pour partager ton écran),
@@ -214,6 +237,9 @@ Instagram surveille le rythme des actions. Quelques règles simples :
 
 - Garde **Équilibrée** ou **Prudente**, la vitesse adaptative et les pauses de sécurité.
 - Fractionne les gros nettoyages : quelques centaines d'actions par jour pour les abonnements.
+- Messages privés : Instagram ne publie aucune limite. Des utilisateurs racontent des blocages de 12 à 24 h en allant trop
+  vite, ou après environ 700 messages d'affilée. Commence par une petite conversation et étale les grosses sur plusieurs
+  jours.
 - Si tu vois **« Instagram a bloqué l’action temporairement »**, arrête pour aujourd'hui. Insister prolonge le blocage.
   Reprends le lendemain en vitesse Prudente : la session interrompue peut être reprise.
 - Si Instagram **demande de confirmer que c'est toi**, ouvre Instagram, valide, puis attends quelques heures.
@@ -248,8 +274,22 @@ Instagram modifie régulièrement son site. Ouvre une issue avec le journal expo
 vite. Pour les commentaires et j'aime, Uninstagram passe automatiquement à une méthode de secours élément par élément.
 
 **Les messages privés ne partent pas.**
-Garde la conversation ouverte et l'onglet au premier plan pendant le nettoyage, sans bouger la souris dans la
-conversation. Seuls les messages que tu as envoyés peuvent être retirés.
+Regarde le **Journal** : chaque refus y est noté avec la réponse d'Instagram, et Uninstagram s'arrête après quelques refus
+de suite. Les vieux messages (envoyés avant 2022 environ) ne peuvent parfois être retirés que depuis l'application mobile.
+
+**« Garde la conversation ouverte et visible ».**
+Instagram n'a pas répondu à la lecture directe : Uninstagram passe alors par la page, en cliquant comme toi (options du
+message, « Retirer », confirmation). L'aperçu reste exact, mais c'est plus lent : environ 20 messages par minute. Garde la
+conversation ouverte et l'onglet au premier plan ; si l'onglet est caché, le nettoyage attend ton retour. Si ça arrive
+souvent, signale-le avec le journal exporté.
+
+**« Un nettoyage est déjà en cours dans un autre onglet Instagram ».**
+Uninstagram ne fait qu'un nettoyage à la fois, tous onglets confondus, pour ne pas doubler la vitesse sans le vouloir.
+Retourne dans l'autre onglet pour le suivre ou l'arrêter.
+
+**« Instagram demande de ralentir : reprise à … ».**
+Instagram a limité les actions. Uninstagram attend, en général 15 minutes pour les messages privés, puis reprend tout
+seul. Si la limite revient aussitôt, il s'arrête : continue un autre jour.
 
 **Beaucoup de « Limites ».**
 C'est Instagram qui demande de ralentir. Passe en vitesse **Prudente** et garde la **vitesse adaptative**.

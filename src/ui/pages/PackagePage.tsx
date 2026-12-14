@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'preact/hooks';
 import { exportTotals } from '../../core/datapackage';
 import { fmt, t } from '../../i18n';
-import { loadPackage, packageMatches } from '../controller';
+import { buildFilter, loadPackage, packageMatches } from '../controller';
 import { CATEGORY_ICON } from '../format';
 import * as S from '../state';
 import { Icon } from '../components/Icon';
@@ -77,6 +77,7 @@ function PackageSections() {
   const filterValue = S.filter.value;
   const totals = useMemo(() => exportTotals(data), [data]);
   const matches = useMemo(() => packageMatches(), [data, filterValue]);
+  const built = buildFilter(filterValue);
 
   const toggle = (id: S.PackageSection) => {
     const next = new Set(sections);
@@ -102,7 +103,12 @@ function PackageSections() {
         <Stat label={t('pkg.messages')} value={fmt(totals.messages)} />
       </div>
 
-      <Banner tone="info" icon="filter">{t('pkg.filtersNote')}</Banner>
+      {'error' in built
+        ? <Banner tone="danger" icon="filter" title={t(built.error)} />
+        : <Banner tone="info" icon="filter">{t('pkg.filtersNote')}</Banner>}
+      {filterValue.notFollowingBack && data.following.length > 0 && !data.followers.length && (
+        <Banner tone="warn" icon="users">{t('pkg.noFollowers')}</Banner>
+      )}
 
       <div class="card flat">
         {SECTIONS.map(s => {

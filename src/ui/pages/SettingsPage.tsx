@@ -147,7 +147,7 @@ export function SettingsPage() {
               variant="ghost"
               icon="refresh"
               onClick={() => {
-                S.settings.value = S.defaultSettings;
+                S.resetSettings();
                 toast('success', 'toast.resetDone');
               }}
             >

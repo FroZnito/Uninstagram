@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { jobProcessed, type Job } from '../../core/engine';
+import type { HaltReason } from '../../core/api';
+import { jobProcessed, type EngineStats, type EngineStatus, type Job } from '../../core/engine';
 import type { Category, ItemRecord } from '../../core/types';
 import { formatDuration } from '../../core/util';
 import { fmt, t } from '../../i18n';
 import {
-  applyPreset, deletePreset, discardSession, exportRecords, refreshAccount, resumeSession, savePreset, toggleExcluded,
+  applyPreset, deletePreset, discardSession, exportRecords, refreshAccount, relisted, resumeSession, savePreset, sessionStart, tickAll, toggleTick,
 } from '../controller';
-import { CATEGORY_ICON, categoryLabel, formatDate, safeImage, safeLink, truncate } from '../format';
+import { acknowledgePausedRules } from '../auto';
+import { CATEGORY_ICON, categoryLabel, formatDate, jobError, safeImage, safeLink, shortfall, truncate } from '../format';
 import * as S from '../state';
 import { Icon, type IconName } from '../components/Icon';
 import { Avatar, Banner, Button, Empty, Progress, Section, Segmented, Stat } from '../components/primitives';
@@ -37,21 +39,48 @@ export function AccountBanner() {
 
 function SessionBanner() {
   const snap = S.savedSession.value;
-  if (!snap || S.run.status.value === 'running' || S.run.status.value === 'paused') return null;
-  const left = snap.jobs.filter(j => j.status !== 'done' && j.status !== 'skipped').length;
-  if (!left) return null;
+  const status = S.run.status.value;
+  // What a cleanup under way saves as it goes was not interrupted, whatever the tab.
+  if (!snap || status === 'running' || status === 'paused' || status === 'stopping' || S.run.elsewhere.value) return null;
+  const left = snap.jobs.filter(j => !isOver(j));
+  if (!left.length) return null;
+  const again = relisted(snap);
   return (
     <Banner
       tone="info"
       icon="history"
-      title={t('session.found', { n: left })}
+      title={t('session.found', { n: left.length })}
       actions={
         <>
           <Button small variant="ghost" onClick={discardSession}>{t('session.discard')}</Button>
           <Button small variant="primary" icon="play" onClick={() => void resumeSession()}>{t('session.resume')}</Button>
         </>
       }
-    />
+    >
+      {t('session.foundHint', { what: left.map(j => j.target.label).join(', '), date: formatDate(sessionStart(snap)) })}
+      {again.length > 0 && ` ${t('session.relisted', { what: again.join(', ') })}`}
+      {!!snap.dropped && ` ${t('session.dropped', { n: fmt(snap.dropped) })}`}
+    </Banner>
+  );
+}
+
+/** Rules made before 1.1 don't say which account they are for: the update paused them. */
+function PausedRulesBanner() {
+  if (!S.rules.value.some(r => r.pausedByUpdate)) return null;
+  return (
+    <Banner
+      tone="warn"
+      icon="clock"
+      title={t('auto.pausedByUpdate')}
+      actions={
+        <>
+          <Button small variant="ghost" onClick={acknowledgePausedRules}>{t('action.ok')}</Button>
+          <Button small onClick={() => (S.ui.tab.value = 'auto')}>{t('auto.see')}</Button>
+        </>
+      }
+    >
+      {t('auto.pausedByUpdateHint')}
+    </Banner>
   );
 }
 
@@ -62,6 +91,7 @@ function WipeForm() {
     <>
       <AccountBanner />
       <SessionBanner />
+      <PausedRulesBanner />
       <PresetsBar />
       <Section title={t('target.title')}>
         <CategoryPanel />
@@ -208,23 +238,60 @@ function PresetsBar() {
 
 // ---- live run dashboard ---------------------------------------------------------------
 
-export function percentDone(stats = S.run.stats.value): number | null {
-  if (stats.total === null || stats.total === 0) return stats.total === 0 && S.run.status.value === 'finished' ? 100 : null;
-  return Math.min(100, (stats.processed / stats.total) * 100);
+const isOver = (j: Job) => j.status === 'done' || j.status === 'skipped';
+
+/** Null while the total is not known. A run that ended before the end is never full. */
+export function percentDone(stats = S.run.stats.value, status = S.run.status.value, jobs = S.run.jobs.value): number | null {
+  if (stats.total) return Math.min(100, (stats.processed / stats.total) * 100);
+  return status !== 'finished' ? null : jobs.every(isOver) ? 100 : 0;
+}
+
+/** Why it ended before the end. */
+function Problems({ halted, failed }: { halted: HaltReason | null; failed: Job[] }) {
+  return (
+    <>
+      {halted && <Banner tone="danger" icon="shield" title={t(`halt.${halted}`)}>{t(`halt.${halted}Hint`)}</Banner>}
+      {failed.map(j => (
+        <Banner tone="danger" icon="alert" title={t('results.failed', { label: j.target.label })} key={j.id}>{jobError(j.error ?? '')}</Banner>
+      ))}
+    </>
+  );
 }
 
 function RunView() {
-  const status = S.run.status.value;
-  const stats = S.run.stats.value;
-  const jobs = S.run.jobs.value;
+  S.run.recent.version.value; // subscribe
+  const rule = S.run.rule.value;
+  const last = S.run.last.value;
+  // A rule may run right after the user's cleanup: it must not hide how that one ended.
+  const mine = rule && !S.run.showRule.value ? last : null;
+  const status = mine ? 'finished' : S.run.status.value;
+  // A copy: the list grows in place, and the same one passed again would not be drawn again.
+  const { stats, jobs, recent } = mine ?? { stats: S.run.stats.value, jobs: S.run.jobs.value, recent: [...S.run.recent.items] };
   const preview = S.run.kind.value === 'preview';
-  const pct = percentDone(stats);
+  const pct = percentDone(stats, status, jobs);
   const finished = status === 'finished';
+  const ruleLabel = rule && t('auto.running', { name: rule.name });
+  // Only when nothing above says why already.
+  const short = finished && !preview && !stats.haltReason && jobs.every(isOver) ? shortfall(stats, jobs) : null;
 
   return (
     <>
-      {stats.haltReason && (
-        <Banner tone="danger" icon="shield" title={t(`halt.${stats.haltReason}`)}>{t(`halt.${stats.haltReason}Hint`)}</Banner>
+      {ruleLabel && (last ? (
+        <Segmented
+          value={mine ? 'mine' : 'rule'}
+          onChange={v => (S.run.showRule.value = v === 'rule')}
+          options={[{ value: 'mine', label: t('run.mine'), icon: 'trash' }, { value: 'rule', label: ruleLabel, icon: 'clock' }]}
+        />
+      ) : <div class="row"><span class="pill accent">{ruleLabel}</span></div>)}
+      <Problems halted={stats.haltReason} failed={finished ? jobs.filter(j => j.status === 'failed') : []} />
+      {short && <Banner tone="warn" icon="alert" title={t('run.incompleteTitle')}>{short}</Banner>}
+      {stats.limitedUntil && !finished && (
+        <Banner tone="warn" icon="clock" title={t('run.limited', { time: new Date(stats.limitedUntil).toLocaleTimeString() })}>
+          {t('run.limitedHint')}
+        </Banner>
+      )}
+      {S.run.onScreen.value && !finished && (
+        <Banner tone="warn" icon="send" title={t('run.onScreen')}>{t('run.onScreenHint')}</Banner>
       )}
       {stats.cooldownUntil && !finished && (
         <Banner tone="info" icon="clock" title={t('run.cooldown', { time: new Date(stats.cooldownUntil).toLocaleTimeString() })}>
@@ -233,7 +300,7 @@ function RunView() {
       )}
       <div class="hero">
         <div class="row">
-          <StatusPill />
+          <StatusPill of={{ status, stats, jobs }} />
           <span class="muted small">{t('run.elapsed')} {formatDuration(stats.elapsedMs)}</span>
           <div class="spacer" />
           {finished && <Button small icon="chevronLeft" onClick={() => (S.ui.wipeView.value = 'form')}>{t('action.newRun')}</Button>}
@@ -242,10 +309,10 @@ function RunView() {
           <div class="hero-pct">{pct === null ? '—' : `${Math.floor(pct)}%`}</div>
           <div class="hero-sub">
             {stats.total !== null ? t('run.of', { done: fmt(stats.processed), total: fmt(stats.total) }) : t('run.unknownTotal')}
-            {stats.etaMs !== null && !finished && <> · {t('run.eta')} ~{formatDuration(stats.etaMs)}</>}
+            {stats.etaMs !== null && !stats.limitedUntil && !finished && <> · {t('run.eta')} ~{formatDuration(stats.etaMs)}</>}
           </div>
         </div>
-        <Progress value={finished ? 100 : pct} tone={preview ? undefined : 'danger'} paused={status === 'paused'} />
+        <Progress value={pct} tone={preview ? undefined : 'danger'} paused={status === 'paused'} />
       </div>
 
       <div class="stats">
@@ -261,19 +328,31 @@ function RunView() {
 
       <div class="two-col">
         <JobList jobs={jobs} />
-        <RecentFeed preview={preview} />
+        <RecentFeed preview={preview} records={recent} waiting={!finished} />
       </div>
     </>
   );
 }
 
-export function StatusPill() {
-  const status = S.run.status.value;
-  const tone = status === 'running' ? 'accent' : status === 'paused' ? 'warn' : status === 'finished' ? 'success' : '';
+/** "Finished" is only for what went to the end: stopped, blocked or failed runs say so. */
+export function ending(stats: EngineStats, jobs: Job[]): 'finished' | 'stopped' | 'incomplete' {
+  if (stats.haltReason || jobs.some(j => j.status === 'failed')) return 'incomplete';
+  if (!jobs.every(isOver)) return 'stopped';
+  return shortfall(stats, jobs) ? 'incomplete' : 'finished';
+}
+
+const STATUS_TONE: Partial<Record<EngineStatus | ReturnType<typeof ending>, string>> = {
+  running: 'accent', paused: 'warn', finished: 'success', stopped: 'warn', incomplete: 'danger',
+};
+
+/** The current run, unless told otherwise. */
+export function StatusPill({ of }: { of?: { status: EngineStatus; stats: EngineStats; jobs: Job[] } }) {
+  const { status, stats, jobs } = of ?? { status: S.run.status.value, stats: S.run.stats.value, jobs: S.run.jobs.value };
+  const shown = status === 'finished' ? ending(stats, jobs) : status;
   return (
-    <span class={`pill ${tone}`}>
+    <span class={`pill ${STATUS_TONE[shown] ?? ''}`}>
       <span class={`dot${status === 'running' ? ' pulse' : ''}`} />
-      {t(`status.${status}`)}
+      {t(`status.${shown}`)}
     </span>
   );
 }
@@ -283,7 +362,7 @@ const JOB_ICON: Record<Job['status'], IconName> = {
 };
 
 function JobList({ jobs }: { jobs: Job[] }) {
-  const done = jobs.filter(j => j.status === 'done' || j.status === 'skipped').length;
+  const done = jobs.filter(isOver).length;
   return (
     <div class="card flat">
       <div class="panel-title">
@@ -304,7 +383,7 @@ function JobList({ jobs }: { jobs: Job[] }) {
               </div>
               {(j.status === 'running' || processed > 0) && (
                 <>
-                  <Progress small value={total ? (processed / total) * 100 : j.status === 'running' ? null : 100} />
+                  <Progress small value={total ? (processed / total) * 100 : j.status === 'running' ? null : isOver(j) ? 100 : 0} />
                   <div class="nums">
                     {total !== null ? `${fmt(processed)} / ${fmt(total)}` : t('run.scanned', { n: fmt(j.scanned) })}
                     {j.done > 0 && ` · ${t('run.done').toLowerCase()} ${fmt(j.done)}`}
@@ -314,7 +393,7 @@ function JobList({ jobs }: { jobs: Job[] }) {
                   </div>
                 </>
               )}
-              {j.error && j.status === 'failed' && <div class="hint">{truncate(j.error, 160)}</div>}
+              {j.error && j.status === 'failed' && <div class="hint">{jobError(j.error)}</div>}
             </div>
           );
         })}
@@ -323,9 +402,8 @@ function JobList({ jobs }: { jobs: Job[] }) {
   );
 }
 
-function RecentFeed({ preview }: { preview: boolean }) {
-  S.run.recent.version.value; // subscribe
-  const items = [...S.run.recent.items].reverse().slice(0, 30);
+function RecentFeed({ preview, records, waiting }: { preview: boolean; records: ItemRecord[]; waiting: boolean }) {
+  const items = [...records].reverse().slice(0, 30);
   return (
     <div class="card flat">
       <div class="panel-title">
@@ -335,8 +413,8 @@ function RecentFeed({ preview }: { preview: boolean }) {
       <div class="panel-body scroll">
         {items.length === 0 ? (
           <div class="empty">
-            {S.run.status.value === 'running' && <div class="spinner" />}
-            {t('run.waiting')}
+            {waiting && S.run.status.value === 'running' && <div class="spinner" />}
+            {waiting ? t('run.waiting') : '—'}
           </div>
         ) : (
           items.map(r => (
@@ -392,21 +470,27 @@ export function RecordRow(props: { r: ItemRecord; checkbox?: { on: boolean; onTo
 function ResultsView() {
   S.preview.results.version.value; // subscribe
   const results = S.preview.results.items;
-  const excluded = S.preview.excluded.value;
+  const ticks = S.preview.ticks.value;
   const status = S.run.status.value;
-  const running = status === 'running' || status === 'paused';
-  const selectedCount = results.length - results.filter(r => excluded.has(r.key)).length;
+  const busy = status === 'running' || status === 'paused' || status === 'stopping';
+  // An automatic rule may be running while you look at an earlier preview.
+  const running = busy && S.run.kind.value === 'preview';
+  const outcome = S.preview.outcome.value;
+  const selectedCount = results.filter(r => S.isTicked(r, ticks)).length;
   const shown = results.slice(0, RESULT_LIMIT);
-  const allOn = excluded.size === 0;
+  const allOn = ticks.all && ticks.except.size === 0;
+  const unread = !!outcome && (outcome.failed.length > 0 || outcome.halted !== null || outcome.stopped);
+  // Messages have a banner of their own, which says how far they were read.
+  const partial = !!outcome?.stopped && !outcome.halted && S.preview.dms.value?.complete !== false;
 
   return (
     <>
       <div class="row">
         <Button small variant="ghost" icon="chevronLeft" onClick={() => (S.ui.wipeView.value = 'form')} disabled={running}>{t('action.back')}</Button>
         <h3 style={{ margin: 0, fontSize: '16px' }}>{t('results.title')}</h3>
-        <StatusPill />
+        {S.run.kind.value === 'preview' && <StatusPill />}
         <div class="spacer" />
-        <ExportMenu records={() => results.filter(r => !excluded.has(r.key))} name="uninstagram-apercu" disabled={!results.length} />
+        <ExportMenu records={() => results.filter(r => S.isTicked(r))} name="uninstagram-apercu" disabled={!results.length} />
       </div>
       {running ? (
         <div class="stack tight">
@@ -416,6 +500,12 @@ function ResultsView() {
       ) : (
         <span class="hint">{t('results.hint')}</span>
       )}
+      {running && S.run.stats.value.limitedUntil && (
+        <Banner tone="warn" icon="clock" title={t('run.limited', { time: new Date(S.run.stats.value.limitedUntil).toLocaleTimeString() })}>{t('run.limitedHint')}</Banner>
+      )}
+      {outcome && <Problems halted={outcome.halted} failed={outcome.failed} />}
+      {partial && <Banner tone="warn" icon="stop" title={t('results.stopped')}>{t('results.stoppedHint')}</Banner>}
+      <DmReport running={running} />
       <div class="card flat">
         <div class="list-toolbar">
           <input
@@ -423,19 +513,19 @@ function ResultsView() {
             class="check"
             checked={allOn && results.length > 0}
             ref={el => {
-              if (el) el.indeterminate = !allOn && excluded.size < results.length;
+              if (el) el.indeterminate = selectedCount > 0 && selectedCount < results.length;
             }}
-            onChange={() => (S.preview.excluded.value = allOn ? new Set(results.map(r => r.key)) : new Set())}
+            onChange={() => tickAll(!allOn)}
             aria-label={t('target.all')}
           />
           <span class="small muted">{t('results.selected', { n: fmt(selectedCount), total: fmt(results.length) })}</span>
         </div>
         <div class="scroll" style={{ maxHeight: '420px' }}>
           {results.length === 0 ? (
-            running ? <div class="empty"><div class="spinner" />{t('run.waiting')}</div> : <Empty icon="search">{t('results.empty')}</Empty>
+            running ? <div class="empty"><div class="spinner" />{t('run.waiting')}</div> : <Empty icon="search">{t(unread ? 'results.nothingRead' : 'results.empty')}</Empty>
           ) : (
             shown.map(r => (
-              <RecordRow r={r} key={`${r.category}:${r.key}`} checkbox={{ on: !excluded.has(r.key), onToggle: () => toggleExcluded(r.key) }} />
+              <RecordRow r={r} key={`${r.category}:${r.key}`} checkbox={{ on: S.isTicked(r, ticks), onToggle: () => toggleTick(r) }} />
             ))
           )}
           {results.length > RESULT_LIMIT && <div class="list-foot">{t('results.more', { n: fmt(results.length - RESULT_LIMIT) })}</div>}
@@ -443,6 +533,27 @@ function ResultsView() {
       </div>
     </>
   );
+}
+
+/** How exact the preview of a conversation is, and what was left out of it. */
+function DmReport({ running }: { running: boolean }) {
+  const dms = S.preview.dms.value;
+  if (!dms) return null;
+  const outcome = S.preview.outcome.value;
+  const failed = outcome?.failed.some(j => j.target.category === 'dms');
+  if (dms.source === 'page' && running) return <Banner tone="info" icon="send" title={t('run.onScreen')}>{t('run.onScreenHint')}</Banner>;
+  const left = [
+    dms.hidden > 0 && t('results.dmHidden', { n: fmt(dms.hidden) }),
+    dms.unclear > 0 && t('results.dmUnclear', { n: fmt(dms.unclear) }),
+  ].filter(Boolean).join(' ');
+  const read = t('results.dmRead', { mine: fmt(dms.mine), read: fmt(dms.read) });
+  if (running) return <span class="hint">{read}</span>;
+  // Cut short by the user, Instagram has nothing to do with it. After an error, its own message says it all.
+  if (!dms.complete && failed) return dms.read ? <span class="hint">{read}</span> : null;
+  if (!dms.complete && (outcome?.stopped || outcome?.halted)) return <Banner tone="warn" icon="send" title={t('results.dmStopped')}>{read} {left}</Banner>;
+  return dms.complete
+    ? <Banner tone="info" icon="checkCircle" title={t('results.dmExact')}>{read} {left}</Banner>
+    : <Banner tone="warn" icon="send" title={t('results.dmPartial')}>{read} {left}</Banner>;
 }
 
 export function ExportMenu(props: { records: () => ItemRecord[]; name: string; disabled?: boolean }) {

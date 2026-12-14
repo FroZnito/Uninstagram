@@ -1,4 +1,4 @@
-import type { Item, MediaKind } from './types';
+import type { Category, Item, MediaKind } from './types';
 
 export const KIND_FILTERS: MediaKind[] = ['photo', 'video', 'reel', 'carousel'];
 
@@ -66,15 +66,30 @@ export function compileRegex(pattern: string): RegexResult {
 export const normalizeText = (s: string) =>
   s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
-/** "@Name, other ; third" → ["name", "other", "third"]. Also accepts profile links. */
-export function parseAccounts(text: string): string[] {
-  const out = new Set<string>();
+const NAME = /^@?([A-Za-z0-9._]{1,30})\/?$/;
+const PROFILE_LINK = /(?:^|[/.])instagram\.com\/(?:_u\/)?([A-Za-z0-9._]{1,30})(?=[/?#]|$)/i;
+/** First word of addresses that are not a profile. */
+const NOT_A_PROFILE = new Set(['p', 'reel', 'reels', 'tv', 'stories', 'explore', 'direct', 'accounts', 'share', 's']);
+
+/**
+ * "@Name, other ; third" → names in lower case. Also accepts profile links, with whatever follows
+ * the name ("?igsh=…"). `unreadable`: what is not an account, which must never be ignored quietly.
+ */
+export function readAccounts(text: string): { names: string[]; unreadable: string[] } {
+  const names = new Set<string>();
+  const unreadable: string[] = [];
   for (const raw of text.split(/[\s,;]+/)) {
-    const m = /(?:instagram\.com\/)?@?([A-Za-z0-9._]{1,30})\/?$/.exec(raw.trim());
-    if (m) out.add(m[1].toLowerCase());
+    if (!raw) continue;
+    const link = /instagram\.com/i.test(raw);
+    // No username ends with a dot: it closes the sentence.
+    const name = (link ? PROFILE_LINK : NAME).exec(raw)?.[1].toLowerCase().replace(/\.+$/, '');
+    if (name && !(link && NOT_A_PROFILE.has(name))) names.add(name);
+    else unreadable.push(raw);
   }
-  return [...out];
+  return { names: [...names], unreadable };
 }
+
+export const parseAccounts = (text: string) => readAccounts(text).names;
 
 export type SkipReason =
   | 'range' | 'content' | 'pattern' | 'kind' | 'kept' | 'account' | 'followsBack' | 'verified' | 'unverifiable';
@@ -82,7 +97,13 @@ export type SkipReason =
 export interface MatchOptions {
   /** True when Instagram already applied the date window (Your activity "Sort & filter"). */
   serverDates: boolean;
+  /** Items of a data export, which may not say who follows you back: in doubt, they are left out. */
+  needFlags?: boolean;
 }
+
+const HAS_KIND: readonly Category[] = ['likes', 'posts', 'saved'];
+/** Messages of a group have no single partner, and your own posts are yours. */
+const HAS_OWNER: readonly Category[] = ['comments', 'likes', 'saved', 'following', 'followers'];
 
 export function createMatcher(f: ItemFilter, opts: MatchOptions) {
   const range = computeRange(f);
@@ -95,6 +116,8 @@ export function createMatcher(f: ItemFilter, opts: MatchOptions) {
   return (it: Item): SkipReason | null => {
     const owner = it.owner.toLowerCase();
     if (owner && keep.has(owner)) return 'kept';
+    // Whose is it? Without an answer, the accounts to keep can't be protected.
+    if (!owner && keep.size && HAS_OWNER.includes(it.category)) return 'unverifiable';
     if (only.size && !only.has(owner)) return 'account';
     if (!opts.serverDates && hasRange(range)) {
       // When unsure, never delete: items without a date can't be checked against a period.
@@ -102,9 +125,14 @@ export function createMatcher(f: ItemFilter, opts: MatchOptions) {
       if (range.after !== null && it.timestamp <= range.after) return 'range';
       if (range.before !== null && it.timestamp >= range.before) return 'range';
     }
-    if (kinds.size && it.kind && it.kind !== 'text' && !kinds.has(it.kind)) return 'kind';
-    if (kinds.size && !it.kind && (it.category === 'posts' || it.category === 'saved' || it.category === 'likes')) return 'unverifiable';
-    if (it.category === 'following' && f.notFollowingBack && it.flags?.followsYou) return 'followsBack';
+    if (kinds.size && HAS_KIND.includes(it.category)) {
+      if (!it.kind) return 'unverifiable';
+      if (!kinds.has(it.kind)) return 'kind';
+    }
+    if (it.category === 'following' && f.notFollowingBack) {
+      if (it.flags?.followsYou) return 'followsBack';
+      if (opts.needFlags && it.flags?.followsYou === undefined) return 'unverifiable';
+    }
     if ((it.category === 'following' || it.category === 'followers') && f.skipVerified && it.flags?.verified) return 'verified';
     const haystack = it.category === 'following' || it.category === 'followers' ? `${it.owner} ${it.text}` : it.text;
     if (content && !normalizeText(haystack).includes(content)) return 'content';

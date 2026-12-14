@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { classifyFailure, parseCommentRows, parseLikeRows, parseRelativeAge, activityState } from '../src/core/api';
 import { archiveToCsv, archiveToHtml, archiveToJson } from '../src/core/archive';
 import { asBloksMap, findIdsAfter, parseBloksExpr, readBloksAnswer, scanBloks, unwrapConst } from '../src/core/bloks';
-import { activityWindow, compileRegex, createMatcher, defaultFilter, parseAccounts, type ItemFilter } from '../src/core/filters';
+import { activityWindow, compileRegex, createMatcher, defaultFilter, parseAccounts, readAccounts, type ItemFilter } from '../src/core/filters';
 import {
   cleanShortcode, compareIds, mediaPk, pkToDate, pkToShortcode, shortcodeFromUrl, shortcodeToPk, usernameFromUrl,
 } from '../src/core/shortcode';
@@ -132,6 +132,8 @@ describe('error classification', () => {
     expect(classifyFailure(403, { message: 'login_required', require_login: true })).toBe('login');
     expect(classifyFailure(400, { message: 'feedback_required', spam: true })).toBe('blocked');
     expect(classifyFailure(400, { message: 'Please wait a few minutes before you try again.' })).toBe('blocked');
+    // Comes with a 401 while you are still logged in: a limit, not a logout.
+    expect(classifyFailure(401, { message: 'Please wait a few minutes before you try again.', require_login: true })).toBe('blocked');
     expect(classifyFailure(429, {})).toBe('rate');
     expect(classifyFailure(404, { message: 'Media not found or unavailable' })).toBe('notfound');
     expect(classifyFailure(403, { message: 'nope' })).toBe('forbidden');
@@ -159,6 +161,40 @@ describe('filters', () => {
     expect(match({ onlyAccounts: ['tom'] }, item())).toBe('account');
     expect(match({ onlyAccounts: ['lea.photo'] }, item())).toBeNull();
     expect(parseAccounts('@Lea.Photo, https://www.instagram.com/tom_travel/ ; nasa')).toEqual(['lea.photo', 'tom_travel', 'nasa']);
+  });
+
+  it('reads profile links, and says what it could not read', () => {
+    for (const link of ['@Lea.Photo', 'lea.photo', 'https://www.instagram.com/lea.photo/?hl=fr', 'https://www.instagram.com/lea.photo?igsh=MWxyZGVmZw==',
+      'https://www.instagram.com/lea.photo/reels/', 'instagram.com/lea.photo/#', 'https://www.instagram.com/_u/lea.photo/']) {
+      expect(readAccounts(link)).toEqual({ names: ['lea.photo'], unreadable: [] });
+    }
+    for (const bad of ['https://www.instagram.com/p/DabC123/', 'https://www.instagram.com/stories/highlights/1/', 'https://example.com/lea', '@', 'léa!']) {
+      expect(readAccounts(`ami, ${bad}`)).toEqual({ names: ['ami'], unreadable: [bad] });
+    }
+  });
+
+  it('leaves alone what it can not tell from the accounts to spare', () => {
+    const it0 = { key: '1', category: 'comments' as const, text: 'x', owner: '', timestamp: 1, url: null, thumb: null, kind: null };
+    const match = createMatcher({ ...defaultFilter(), keepAccounts: ['lea'] }, { serverDates: true });
+    expect(match(it0)).toBe('unverifiable');
+    // A group message has no single partner.
+    expect(match({ ...it0, category: 'dms' })).toBeNull();
+    expect(createMatcher(defaultFilter(), { serverDates: true })(it0)).toBeNull();
+  });
+
+  it('only looks at the type of publication where there is one', () => {
+    const match = createMatcher({ ...defaultFilter(), kinds: ['photo'] }, { serverDates: true });
+    const it0 = { key: '1', text: 'x', owner: 'a', timestamp: 1, url: null, thumb: null };
+    expect(match({ ...it0, category: 'dms', kind: 'text' })).toBeNull();
+    expect(match({ ...it0, category: 'comments', kind: null })).toBeNull();
+    expect(match({ ...it0, category: 'likes', kind: 'video' })).toBe('kind');
+  });
+
+  it('does not guess who follows you back in an export that does not say', () => {
+    const person = { key: 'a', category: 'following' as const, text: '', owner: 'a', timestamp: 1, url: null, thumb: null, kind: null };
+    const f = { ...defaultFilter(), notFollowingBack: true };
+    expect(createMatcher(f, { serverDates: false, needFlags: true })(person)).toBe('unverifiable');
+    expect(createMatcher(f, { serverDates: false, needFlags: true })({ ...person, flags: { followsYou: false } })).toBeNull();
   });
 
   it('never deletes undated items when a period is set, unless the server filtered', () => {

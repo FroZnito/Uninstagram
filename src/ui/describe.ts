@@ -6,7 +6,7 @@ import { currentLang, t } from '../i18n';
 import { formatDay, kindLabel } from './format';
 import type { UiFilter } from './state';
 
-const PRESET_KEYS: Record<number, string> = { 1: 'preset.1d', 7: 'preset.7d', 30: 'preset.30d', 365: 'preset.1y' };
+const PRESET_KEYS: Record<number, string> = { 1: 'preset.1d', 7: 'preset.7d', 30: 'preset.30d', 365: 'preset.1y', 730: 'preset.2y' };
 
 export const intervalLabel = (hours: number) =>
   hours >= 48 && hours % 24 === 0 ? t('auto.days', { n: hours / 24 }) : t('auto.hours', { n: hours });
@@ -20,7 +20,7 @@ export function describeFilter(f: UiFilter): string[] {
   const tags: string[] = [];
   if (f.olderThanDays) {
     const key = PRESET_KEYS[f.olderThanDays];
-    tags.push(`${t('filters.olderThan')} ${key ? t(key) : t('auto.days', { n: f.olderThanDays })}`);
+    tags.push(`${t('filters.olderThan')} ${key ? t(key) : t('filters.nDays', { n: f.olderThanDays })}`);
   } else if (f.beforeDate) {
     tags.push(`${t('filters.before')} ${formatDay(f.beforeDate)}`);
   }

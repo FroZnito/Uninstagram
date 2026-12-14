@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name           Uninstagram
 // @namespace      https://github.com/FroZnito/Uninstagram
-// @version        1.0.1
+// @version        1.1.0
 // @description    Nettoie en masse ton compte Instagram : commentaires, j'aime, messages privés, publications, abonnements, enregistrements — Uninstagram by FroZn.
 // @description:en Bulk clean your Instagram account: comments, likes, DMs, posts, follows, saved posts — Uninstagram by FroZn.
 // @author         FroZn
@@ -297,22 +297,10 @@
     const m5 = /^\/direct\/t\/([^/?#]+)/.exec(location.pathname);
     return { threadId: m5 ? m5[1] : null, path: location.pathname };
   }
-  function watchLocation(cb) {
-    let last = "";
-    const tick2 = () => {
-      if (location.pathname !== last) {
-        last = location.pathname;
-        cb(readLocation());
-      }
-    };
-    tick2();
-    const timer = setInterval(tick2, 700);
-    return () => clearInterval(timer);
-  }
   var threadHeader = () => document.querySelector('[data-pagelet="IGDThreadHeader"], [role="main"] header');
   function readThreadTitle() {
-    const text = threadHeader()?.querySelector('h1, h2, span[dir="auto"]')?.innerText?.trim();
-    return text ? text.split("\n")[0].slice(0, 80) : null;
+    const text2 = threadHeader()?.querySelector('h1, h2, span[dir="auto"]')?.innerText?.trim();
+    return text2 ? text2.split("\n")[0].slice(0, 80) : null;
   }
   function readThreadUsername() {
     for (const a5 of threadHeader()?.querySelectorAll("a[href]") ?? []) {
@@ -388,6 +376,7 @@
   var PREFIX = "uninstagram:";
   var store = null;
   var memory = /* @__PURE__ */ new Map();
+  var unsaved = /* @__PURE__ */ new Map();
   function initStorage() {
     if (store) return;
     try {
@@ -409,7 +398,7 @@
   }
   function load(key, fallback) {
     try {
-      const raw = store ? store.getItem(PREFIX + key) : memory.get(key) ?? null;
+      const raw = unsaved.get(key) ?? (store ? store.getItem(PREFIX + key) : memory.get(key) ?? null);
       if (raw == null) return fallback;
       const parsed = JSON.parse(raw);
       if (fallback && typeof fallback === "object" && !Array.isArray(fallback) && parsed && typeof parsed === "object") {
@@ -420,15 +409,28 @@
       return fallback;
     }
   }
-  function save(key, value) {
+  function save(key, value, forget = false) {
+    let raw = "";
     try {
-      const raw = JSON.stringify(value);
+      raw = JSON.stringify(value);
       if (store) store.setItem(PREFIX + key, raw);
       else memory.set(key, raw);
+      unsaved.delete(key);
+      return true;
     } catch {
+      if (raw && !forget) unsaved.set(key, raw);
+      return false;
     }
   }
+  function onStored(key, changed) {
+    window.addEventListener?.("storage", (e4) => {
+      if (e4.key !== PREFIX + key || e4.newValue === null) return;
+      unsaved.delete(key);
+      changed();
+    });
+  }
   function remove(key) {
+    unsaved.delete(key);
     try {
       if (store) store.removeItem(PREFIX + key);
       else memory.delete(key);
@@ -1267,6 +1269,8 @@
     "status.paused": "Paused",
     "status.stopping": "Stopping…",
     "status.finished": "Finished",
+    "status.stopped": "Stopped",
+    "status.incomplete": "Incomplete",
     "account.detecting": "Looking for your account…",
     "account.ok": "Logged in",
     "account.missing": "No account logged in",
@@ -1278,7 +1282,7 @@
     "cat.likes": "Likes",
     "cat.likesDesc": "Remove your likes from posts and reels.",
     "cat.dms": "Direct messages",
-    "cat.dmsDesc": "Unsend your messages in the open conversation.",
+    "cat.dmsDesc": "Unsends your messages in the chosen conversation.",
     "cat.posts": "My posts",
     "cat.postsDesc": "Your posts and reels: archive them (hidden) or delete them.",
     "cat.postsArchive": "Archive my posts",
@@ -1304,7 +1308,7 @@
     "target.dmOpen": "Open conversation",
     "target.dmClosed": "Open a conversation in Instagram (Messages) to target it.",
     "target.dmHowTitle": "How it works",
-    "target.dmHow": "Instagram direct messages are encrypted: Uninstagram does what you would, one message at a time (hover, “More”, “Unsend”). Keep the conversation open and the tab visible while it runs. Only your own messages are touched.",
+    "target.dmHow": "Uninstagram reads the whole conversation, keeps only the messages you sent, then unsends them one by one for everyone. Start with a preview. Once started you can browse Instagram, unless Uninstagram asks you to keep the conversation open. Keep the tab open.",
     "target.postAction": "For my posts",
     "target.postArchive": "Archive",
     "target.postDelete": "Delete",
@@ -1335,6 +1339,7 @@
     "filters.onlyHint": "Leave empty for every account.",
     "filters.accountsPh": "@friend, @family…",
     "filters.accountsN": "{n} account(s)",
+    "filters.unreadable": "Can’t be read: {list}. Type the name (@friend) or paste the profile link.",
     "filters.keepN": "{n} account(s) kept",
     "filters.onlyN": "only {n} account(s)",
     "filters.kinds": "Post type",
@@ -1345,8 +1350,8 @@
     "filters.after": "After",
     "filters.before": "Before",
     "filters.olderThan": "Older than",
+    "filters.nDays": "{n} days",
     "filters.relativeHint": "Recomputed at every run: ideal for automatic rules.",
-    "filters.dmNoDates": "Direct messages don’t show their date: the period can’t apply to them (they would all be skipped).",
     "filters.oldestFirst": "Start with the oldest",
     "filters.oldestFirstDesc": "Comments and likes: process your oldest activity first.",
     "filters.notFollowingBack": "Only those who don’t follow me",
@@ -1372,6 +1377,7 @@
     "action.clear": "Clear",
     "action.cancel": "Cancel",
     "action.close": "Close",
+    "action.ok": "Got it",
     "run.of": "{done} of {total}",
     "run.unknownTotal": "Total unknown for now",
     "run.eta": "left",
@@ -1393,10 +1399,36 @@
     "run.waiting": "Waiting for the first items…",
     "run.cooldown": "Safety break until {time}",
     "run.cooldownHint": "Uninstagram takes regular breaks so Instagram’s protections don’t kick in. It resumes on its own.",
+    "run.limited": "Instagram asks to slow down: resuming at {time}",
+    "run.limitedHint": "Too many actions too fast, says Instagram. Leave the tab open: it goes on by itself, more slowly.",
+    "run.limitedShort": "paused",
+    "error.network": "Connection failed",
+    "error.server": "Instagram is not answering properly",
+    "error.drift": "Instagram has changed something",
+    "error.refused": "Stopped: unable to go on",
+    "why.closed": "the conversation is no longer open",
+    "why.refusals": "Instagram refused {n} messages",
+    "why.stuck": "the page no longer loads older messages",
+    "why.noThread": "no conversation selected",
+    "why.followsFirst": "your follows could not all be cleaned; your followers are kept, as they tell who follows you back",
+    "error.rate": "Instagram asks to slow down",
+    "error.forbidden": "Instagram refuses this action",
+    "error.notfound": "Not found on Instagram",
+    "error.fail": "Instagram answered with an error",
     "run.finishedTitle": "Cleanup finished",
+    "run.incompleteTitle": "Cleanup incomplete",
+    "run.stoppedTitle": "Cleanup stopped",
     "run.finishedBody": "{done} item(s) cleaned, {failed} failed.",
+    "run.partial": "Instagram did not give everything: part of it was not read. Run it again to try to get the rest.",
+    "run.nothingDone": "Nothing could be cleaned this time: {n} failed. The Log says why.",
     "run.previewTitle": "Preview ready",
     "run.previewBody": "{n} item(s) found.",
+    "run.previewFailed": "The preview failed: nothing could be read",
+    "run.previewIncomplete": "Preview incomplete",
+    "run.previewStopped": "Preview stopped",
+    "run.mine": "Your cleanup",
+    "run.onScreen": "Keep the conversation open and visible",
+    "run.onScreenHint": "Instagram does not answer the direct reading: Uninstagram goes through the page, more slowly. Don’t open another conversation, and keep this tab in front.",
     "job.pending": "Pending",
     "job.running": "Running",
     "job.done": "Done",
@@ -1409,29 +1441,59 @@
     "halt.checkpointHint": "Open Instagram, confirm it’s you, then wait a few hours before resuming.",
     "halt.blocked": "Instagram temporarily blocked the action",
     "halt.blockedHint": "“Action blocked”: stop for today, then resume later with the “Careful” speed. Insisting makes the block last longer.",
+    "halt.account": "Another account is logged in",
+    "halt.accountHint": "You switched account, maybe in another tab. Nothing was touched on the new account. Reload the page before going on.",
     "results.title": "Preview",
     "results.hint": "Nothing was changed. Untick what you want to keep, then clean the selection.",
     "results.running": "Searching… you can already untick items.",
     "results.selected": "{n} of {total} selected",
     "results.empty": "Nothing matches.",
+    "results.nothingRead": "Nothing could be read.",
+    "results.stopped": "Preview stopped: the list is partial",
+    "results.stoppedHint": "You only see what was found before it stopped.",
+    "results.failed": "Failed: {label}",
     "results.more": "… and {n} more (export to see everything)",
     "results.open": "Open",
+    "results.dmRead": "{mine} message(s) of yours out of {read} read.",
+    "results.dmExact": "Exact preview",
+    "results.dmPartial": "Incomplete preview: Instagram did not give the whole conversation",
+    "results.dmStopped": "Preview stopped: only the most recent messages were read",
+    "results.dmHidden": "{n} disappearing or view-once message(s) left alone.",
+    "results.dmUnclear": "{n} message(s) of uncertain author left alone.",
     "session.found": "A cleanup was interrupted ({n} task(s) left).",
+    "session.foundHint": "{what} · started on {date}. What you posted or liked since then won’t be touched.",
+    "session.relisted": "Careful, {what}: the list will be read again in full, with what you added since then.",
     "session.resume": "Resume",
     "session.discard": "Forget",
+    "session.dropped": "The selection was too large to be kept whole: {n} item(s) will not be resumed. Run a new preview to find them.",
+    "session.gone": "Nothing left to resume: this cleanup was finished or forgotten in another tab.",
+    "session.forgotten": "The interrupted cleanup is forgotten: this one takes its place.",
+    "session.notSaved": "The browser’s storage is full: this cleanup can’t be resumed later.",
     "confirm.title": "Confirm cleanup",
     "confirm.count": "{count} item(s) will be cleaned.",
     "confirm.countUnknown": "Everything matching your filters will be cleaned.",
     "confirm.irreversible": "This can’t be undone: a deleted comment, a removed like or an unfollow can’t be restored.",
+    "confirm.irreversibleDms": "This can’t be undone: an unsent message disappears for everyone and can’t be restored.",
     "confirm.irreversiblePosts": "This can’t be undone: deleted posts only stay 30 days in “Recently deleted”.",
+    "confirm.archivedPosts": "Archived posts can be restored from Profile → Archive.",
     "confirm.archive": "Keep a copy in the local archive",
     "confirm.typeToConfirm": "Type the word below to confirm:",
     "confirm.word": "CLEAN",
+    "confirm.otherExport": "Export of another account",
+    "confirm.otherExportHint": "This export comes from @{owner}, but you are logged in as @{me}. This cleanup will apply to @{me}.",
+    "confirm.unsureExport": "Check this export",
+    "confirm.unsureExportHint": "This export comes from @{owner}. Instagram did not give the name of the account you are logged in to ({me}), so there is no way to check it is the same. This cleanup will apply to the account you are logged in to.",
+    "confirm.relists": "{what}: Instagram does not say when you added them. The list will be read again in full, and what you added since the interruption will go too.",
+    "confirm.forgets": "An interrupted cleanup is still waiting ({n} job(s) left). This one will take its place: resume the other one first if you want to finish it.",
     "toast.busy": "A cleanup is already running.",
+    "toast.busyElsewhere": "A cleanup is already running in another Instagram tab.",
     "toast.noAccount": "Log in to Instagram first.",
+    "toast.accountChanged": "The logged-in account has changed: check, then try again.",
+    "toast.otherPreview": "This preview belongs to another account: run it again.",
     "toast.noTarget": "Pick at least one thing to clean.",
     "toast.openConversation": "Open the conversation to clean in Instagram.",
     "toast.badRegex": "The regular expression is invalid.",
+    "toast.badAccounts": "One of the accounts in your filters can’t be read: fix it first.",
     "toast.nothingSelected": "Nothing to clean in the selection.",
     "toast.copied": "Copied.",
     "toast.resetDone": "Settings reset.",
@@ -1446,7 +1508,7 @@
     "auto.target": "What",
     "auto.filters": "Filters",
     "auto.noFilter": "No filter",
-    "auto.noDms": "Direct messages can’t be cleaned automatically (the conversation must be open).",
+    "auto.noDms": "Direct messages can’t be cleaned automatically (a conversation has to be chosen).",
     "auto.tipOlderThan": "Tip: use “Older than” in the filters to keep your recent activity.",
     "auto.name": "Name",
     "auto.namePh": "e.g. Monthly cleanup",
@@ -1465,9 +1527,15 @@
     "auto.next": "Next",
     "auto.soon": "soon",
     "auto.paused": "Paused",
+    "auto.switchedOff": "Instagram pushed back: automatic rules are off, turn them back on later yourself.",
+    "auto.needsAccount": "Paused: switch it on again to link it to the logged-in account.",
+    "auto.otherAccount": "Made for another account: it does not run on this one.",
+    "auto.pausedByUpdate": "Your automatic rules have been paused since the update",
+    "auto.pausedByUpdateHint": "A rule now belongs to a single account. Switch yours on again in the Automatic tab, logged in to the right account.",
+    "auto.see": "See the rules",
     "auto.result": "{n} cleaned",
     "auto.resultFailed": "{n} cleaned, {f} failed",
-    "auto.resultStopped": "stopped",
+    "auto.resultStopped": "stopped, {n} cleaned",
     "auto.running": "Rule “{name}”",
     "auto.done": "“{name}”: {n} item(s) cleaned.",
     "pkg.intro": "Import your Instagram data export to find likes, saved posts and follows the app no longer lists, and to see your statistics. Everything is read here, in your browser.",
@@ -1488,6 +1556,7 @@
     "pkg.followers": "Followers",
     "pkg.messages": "Messages sent",
     "pkg.filtersNote": "The Cleanup tab filters apply here too (period, accounts to keep, “doesn’t follow me”…).",
+    "pkg.noFollowers": "This export does not include your followers, so there is no telling who follows you. With “Only those who don’t follow me”, no account is listed.",
     "pkg.unlike": "Remove likes",
     "pkg.likesDesc": "Every liked post of the export, even those “Your activity” no longer shows.",
     "pkg.unsave": "Remove from saved",
@@ -1549,9 +1618,9 @@
     "settings.adaptiveDesc": "Slows down on its own when Instagram pushes back, then speeds up again.",
     "settings.maxAttempts": "Attempts per action",
     "settings.maxPasses": "Verification passes",
-    "settings.maxPassesDesc": "Comments and likes: re-reads “Your activity” after cleaning to retry anything that came back.",
+    "settings.maxPassesDesc": "Comments, likes and direct messages: how many tries for what comes back. Everything is read again after each try, and once more at the end.",
     "settings.cooldown": "Safety breaks",
-    "settings.cooldownDesc": "A regular break avoids the “Action blocked” message. Recommended: every 100 to 200 actions.",
+    "settings.cooldownDesc": "A regular break avoids the “Action blocked” message. Recommended: every 100 to 200 actions. Direct messages have their own, shorter breaks: 30 s every 50 messages and 3 min every 250.",
     "settings.cooldownEvery": "Break every N actions",
     "settings.cooldownMinutes": "Break length",
     "settings.cooldownOff": "Without breaks, long cleanups are likely to get blocked.",
@@ -1587,6 +1656,7 @@
     "log.ready": "{brand} v{version} ready — {shortcut} to open.",
     "log.loggedIn": "Logged in as {name}.",
     "log.noAccountName": "Account recognised by its id, Instagram did not give its name ({reason}).",
+    "log.noAccountPicture": "Profile picture not found ({reason}).",
     "log.item": "{what} {who}: {text}",
     "log.paused": "Paused.",
     "log.resumed": "Resumed.",
@@ -1601,23 +1671,47 @@
     "log.halt.login": "Stopped: session expired ({error}).",
     "log.halt.checkpoint": "Stopped: Instagram wants to verify it’s you ({error}).",
     "log.halt.blocked": "Stopped: action blocked by Instagram ({error}).",
+    "log.halt.account": "Stopped: another account is logged in ({error}).",
+    "log.sessionTrimmed": "Selection too large to be kept whole: the last {n} items will not be resumed.",
+    "log.sessionDropped": "{n} item(s) of the original selection were not processed (selection too large to be kept).",
+    "log.sessionUnverified": "{n} item(s) cleaned before the interruption are too many to be checked again.",
+    "log.listCut": "{label}: Instagram did not give the whole list ({n} items read).",
+    "log.sessionNotSaved": "The browser’s storage is full: this cleanup can’t be resumed later.",
     "log.stopped": "Stopped.",
     "log.unexpected": "Unexpected error: {error}",
     "log.finished": "Finished: {done} cleaned, {failed} failed, {skipped} skipped.",
     "log.previewFinished": "Preview finished: {matched} found.",
     "log.rescan": "{label}: verification, pass {pass}.",
     "log.reappeared": "{label}: an item came back, trying again.",
+    "log.unconfirmed": "{label}: {n} item(s) without a clear answer from Instagram, and the cleanup ended before they could be checked. They count as failed.",
+    "log.stillThere": "Still there after checking: {what}",
     "log.listRetry": "List unavailable ({error}), attempt {attempt}.",
     "log.collecting": "{label}: {n} loaded…",
     "log.actionFailed": "Action failed on {n} item(s): {error}",
     "log.forbidden": "Refused by Instagram: {what}",
+    "log.othersPosts": "{n} post(s) from other accounts, which you only co-authored, are left alone.",
+    "log.verifiedKept": "Verified account, left alone: {what}",
     "log.itemFailed": "Failed: {what}",
-    "log.cooldown": "Safety break of {minutes} min after {n} actions.",
+    "log.cooldown": "Safety break of {time} after {n} actions.",
+    "log.dmRead": "Conversation read: {read} message(s), {mine} of them yours. Left alone: {hidden} disappearing, {unclear} of uncertain author.",
+    "log.dmIncomplete": "Instagram did not give the whole conversation ({n} messages read): run again to try to get the rest.",
+    "log.dmUnchecked": "The last messages removed could not be checked again: if Instagram refused, one or two may still be there.",
+    "log.dmPageMode": "Direct reading is not possible ({reason}): going through the screen, slower. Keep the conversation open and visible.",
+    "log.dmNoUnsend": "According to Instagram, messages can’t be unsent in this conversation. Trying anyway, and stopping quickly if it refuses.",
+    "log.dmRefused": "Message still there after the attempt: {reason}.",
+    "log.dmNotProven": "Message skipped: nothing proves it is yours. Run a new preview.",
+    "log.dmHidden": "Hidden tab: the on-screen reading waits for you to come back.",
+    "log.dmCameBack": "An unsent message is back: Instagram refused it. It will count as failed.",
+    "log.dmNotFound": "The page no longer loads older messages: stopped. Reload Instagram, then run a preview again.",
+    "log.dmStopped": "{n} refusals in a row: stopping. Old messages (before about 2022) can sometimes only be unsent from the mobile app.",
+    "log.dmMany": "{n} messages unsent in one go: Instagram sometimes blocks around 700. Waiting a day is safer.",
     "log.bulkFallback": "Bulk action unavailable ({error}): switching to one item at a time.",
     "log.loadingFollowers": "Loading your followers… ({n})",
     "log.followersLoaded": "{n} followers loaded.",
     "log.packageLoaded": "Export loaded: {likes} likes, {saved} saved, {following} following, {comments} comments.",
-    "log.autoStart": "Automatic rule “{name}” started."
+    "log.autoStart": "Automatic rule “{name}” started.",
+    "log.rulesPaused": "Automatic rules paused by the update: switch them on again to link them to your account.",
+    "log.rulesOff": "Automatic rules switched off after Instagram pushed back."
   };
 
   // src/i18n/fr.ts
@@ -1635,6 +1729,8 @@
     "status.paused": "En pause",
     "status.stopping": "Arrêt…",
     "status.finished": "Terminé",
+    "status.stopped": "Arrêté",
+    "status.incomplete": "Incomplet",
     "account.detecting": "Recherche du compte…",
     "account.ok": "Connecté",
     "account.missing": "Aucun compte connecté",
@@ -1646,7 +1742,7 @@
     "cat.likes": "J’aime",
     "cat.likesDesc": "Retire tes j’aime des posts et reels.",
     "cat.dms": "Messages privés",
-    "cat.dmsDesc": "Annule l’envoi de tes messages dans la conversation ouverte.",
+    "cat.dmsDesc": "Annule l’envoi de tes messages dans la conversation choisie.",
     "cat.posts": "Mes publications",
     "cat.postsDesc": "Tes posts et reels : les archiver (masqués) ou les supprimer.",
     "cat.postsArchive": "Archiver mes publications",
@@ -1672,7 +1768,7 @@
     "target.dmOpen": "Conversation ouverte",
     "target.dmClosed": "Ouvre une conversation dans Instagram (Messages) pour la cibler.",
     "target.dmHowTitle": "Comment ça marche",
-    "target.dmHow": "Les messages privés d’Instagram sont chiffrés : Uninstagram fait comme toi, message par message (survol, « Plus », « Annuler l’envoi »). Garde la conversation ouverte et l’onglet visible pendant l’opération. Seuls tes propres messages sont concernés.",
+    "target.dmHow": "Uninstagram lit toute la conversation, garde uniquement les messages envoyés par toi, puis les retire un par un pour tout le monde. Commence par un aperçu. Une fois lancé, tu peux changer de page dans Instagram, sauf si Uninstagram te demande de garder la conversation ouverte. Garde l’onglet ouvert.",
     "target.postAction": "Pour mes publications",
     "target.postArchive": "Archiver",
     "target.postDelete": "Supprimer",
@@ -1703,6 +1799,7 @@
     "filters.onlyHint": "Laisse vide pour tous les comptes.",
     "filters.accountsPh": "@ami, @famille…",
     "filters.accountsN": "{n} compte(s)",
+    "filters.unreadable": "Illisible : {list}. Écris le nom (@ami) ou colle le lien du profil.",
     "filters.keepN": "{n} compte(s) épargné(s)",
     "filters.onlyN": "seulement {n} compte(s)",
     "filters.kinds": "Type de publication",
@@ -1713,8 +1810,8 @@
     "filters.after": "Après le",
     "filters.before": "Avant le",
     "filters.olderThan": "Plus vieux que",
+    "filters.nDays": "{n} jours",
     "filters.relativeHint": "Recalculé à chaque lancement : idéal pour les règles automatiques.",
-    "filters.dmNoDates": "Les messages privés n’affichent pas leur date : la période ne s’applique pas à eux (ils seraient tous ignorés).",
     "filters.oldestFirst": "Commencer par les plus anciens",
     "filters.oldestFirstDesc": "Commentaires et j’aime : traite d’abord ton activité la plus ancienne.",
     "filters.notFollowingBack": "Seulement ceux qui ne me suivent pas",
@@ -1740,6 +1837,7 @@
     "action.clear": "Effacer",
     "action.cancel": "Annuler",
     "action.close": "Fermer",
+    "action.ok": "Compris",
     "run.of": "{done} sur {total}",
     "run.unknownTotal": "Total inconnu pour l’instant",
     "run.eta": "reste",
@@ -1761,10 +1859,36 @@
     "run.waiting": "En attente des premiers éléments…",
     "run.cooldown": "Pause de sécurité jusqu’à {time}",
     "run.cooldownHint": "Uninstagram fait une pause régulière pour ne pas déclencher les protections d’Instagram. Ça reprend tout seul.",
+    "run.limited": "Instagram demande de ralentir : reprise à {time}",
+    "run.limitedHint": "Trop d’actions trop vite, d’après Instagram. Laisse l’onglet ouvert : ça repart tout seul, plus lentement.",
+    "run.limitedShort": "en pause",
+    "error.network": "Connexion impossible",
+    "error.server": "Instagram ne répond pas correctement",
+    "error.drift": "Instagram a changé quelque chose",
+    "error.refused": "Arrêté : impossible de continuer",
+    "why.closed": "la conversation n’est plus ouverte",
+    "why.refusals": "Instagram a refusé {n} messages",
+    "why.stuck": "la page ne charge plus les anciens messages",
+    "why.noThread": "aucune conversation choisie",
+    "why.followsFirst": "tes abonnements n’ont pas tous pu être nettoyés ; tes abonnés sont gardés, car ils disent qui te suit en retour",
+    "error.rate": "Instagram demande de ralentir",
+    "error.forbidden": "Instagram refuse cette action",
+    "error.notfound": "Introuvable sur Instagram",
+    "error.fail": "Instagram a répondu par une erreur",
     "run.finishedTitle": "Nettoyage terminé",
+    "run.incompleteTitle": "Nettoyage incomplet",
+    "run.stoppedTitle": "Nettoyage arrêté",
     "run.finishedBody": "{done} élément(s) nettoyé(s), {failed} échec(s).",
+    "run.partial": "Instagram n’a pas tout donné : une partie n’a pas été lue. Relance pour tenter d’obtenir le reste.",
+    "run.nothingDone": "Rien n’a pu être nettoyé cette fois : {n} échec(s). Le Journal dit pourquoi.",
     "run.previewTitle": "Aperçu prêt",
     "run.previewBody": "{n} élément(s) trouvé(s).",
+    "run.previewFailed": "L’aperçu a échoué : rien n’a pu être lu",
+    "run.previewIncomplete": "Aperçu incomplet",
+    "run.previewStopped": "Aperçu arrêté",
+    "run.mine": "Ton nettoyage",
+    "run.onScreen": "Garde la conversation ouverte et visible",
+    "run.onScreenHint": "Instagram ne répond pas à la lecture directe : Uninstagram passe par la page, plus lentement. Ne change pas de conversation, et laisse cet onglet au premier plan.",
     "job.pending": "En attente",
     "job.running": "En cours",
     "job.done": "Terminé",
@@ -1777,29 +1901,59 @@
     "halt.checkpointHint": "Ouvre Instagram, confirme que c’est bien toi, puis attends quelques heures avant de reprendre.",
     "halt.blocked": "Instagram a bloqué l’action temporairement",
     "halt.blockedHint": "« Action bloquée » : arrête tout pour aujourd’hui, puis reprends plus tard avec la vitesse « Prudente ». Insister prolonge le blocage.",
+    "halt.account": "Un autre compte est connecté",
+    "halt.accountHint": "Tu as changé de compte, peut-être dans un autre onglet. Rien n’a été touché sur le nouveau compte. Recharge la page avant de continuer.",
     "results.title": "Aperçu",
     "results.hint": "Rien n’a été modifié. Décoche ce que tu veux garder, puis nettoie la sélection.",
     "results.running": "Recherche en cours… tu peux déjà décocher des éléments.",
     "results.selected": "{n} sélectionné(s) sur {total}",
     "results.empty": "Aucun élément ne correspond.",
+    "results.nothingRead": "Rien n’a pu être lu.",
+    "results.stopped": "Aperçu arrêté : la liste est partielle",
+    "results.stoppedHint": "Tu ne vois que ce qui a été trouvé avant l’arrêt.",
+    "results.failed": "Échec : {label}",
     "results.more": "… et {n} de plus (exporte pour tout voir)",
     "results.open": "Ouvrir",
+    "results.dmRead": "{mine} message(s) à toi sur {read} lu(s).",
+    "results.dmExact": "Aperçu exact",
+    "results.dmPartial": "Aperçu incomplet : Instagram n’a pas donné toute la conversation",
+    "results.dmStopped": "Aperçu arrêté : seuls les messages les plus récents ont été lus",
+    "results.dmHidden": "{n} message(s) éphémère(s) ou à vue unique laissé(s) de côté.",
+    "results.dmUnclear": "{n} message(s) d’auteur incertain laissé(s) de côté.",
     "session.found": "Un nettoyage a été interrompu ({n} tâche(s) restante(s)).",
+    "session.foundHint": "{what} · lancé le {date}. Ce que tu as publié ou aimé depuis ne sera pas touché.",
+    "session.relisted": "Attention, {what} : la liste sera relue en entier, avec ce que tu as ajouté depuis.",
     "session.resume": "Reprendre",
     "session.discard": "Oublier",
+    "session.dropped": "La sélection était trop grande pour être gardée en entier : {n} élément(s) ne seront pas repris. Refais un aperçu pour les retrouver.",
+    "session.gone": "Il n’y a plus rien à reprendre : ce nettoyage a été terminé ou oublié dans un autre onglet.",
+    "session.forgotten": "Le nettoyage interrompu est oublié : celui-ci prend sa place.",
+    "session.notSaved": "Le stockage du navigateur est plein : ce nettoyage ne pourra pas être repris.",
     "confirm.title": "Confirmer le nettoyage",
     "confirm.count": "{count} élément(s) vont être nettoyés.",
     "confirm.countUnknown": "Tout ce qui correspond à tes filtres va être nettoyé.",
     "confirm.irreversible": "C’est irréversible : un commentaire supprimé, un j’aime retiré ou un abonnement annulé ne peuvent pas être restaurés.",
+    "confirm.irreversibleDms": "C’est irréversible : un message retiré disparaît pour tout le monde et ne peut pas être restauré.",
     "confirm.irreversiblePosts": "C’est irréversible : les publications supprimées ne restent que 30 jours dans « Récemment supprimé ».",
+    "confirm.archivedPosts": "Les publications archivées restent récupérables dans Profil → Archive.",
     "confirm.archive": "Garder une copie dans l’archive locale",
     "confirm.typeToConfirm": "Tape le mot ci-dessous pour confirmer :",
     "confirm.word": "NETTOYER",
+    "confirm.otherExport": "Export d’un autre compte",
+    "confirm.otherExportHint": "Cet export vient de @{owner}, mais tu es connecté avec @{me}. Ce nettoyage s’appliquera à @{me}.",
+    "confirm.unsureExport": "Export à vérifier",
+    "confirm.unsureExportHint": "Cet export vient de @{owner}. Instagram n’a pas donné le nom du compte connecté ({me}) : impossible de vérifier que c’est le même. Ce nettoyage s’appliquera au compte connecté.",
+    "confirm.relists": "{what} : Instagram ne dit pas quand tu les as ajoutés. La liste sera relue en entier, et ce que tu as ajouté depuis l’interruption partira aussi.",
+    "confirm.forgets": "Un nettoyage interrompu attend encore ({n} tâche(s) restante(s)). Celui-ci prendra sa place : reprends l’autre d’abord si tu veux le finir.",
     "toast.busy": "Un nettoyage est déjà en cours.",
+    "toast.busyElsewhere": "Un nettoyage est déjà en cours dans un autre onglet Instagram.",
     "toast.noAccount": "Connecte-toi à Instagram d’abord.",
+    "toast.accountChanged": "Le compte connecté a changé : vérifie puis relance.",
+    "toast.otherPreview": "Cet aperçu vient d’un autre compte : refais-le.",
     "toast.noTarget": "Choisis au moins une chose à nettoyer.",
     "toast.openConversation": "Ouvre la conversation à nettoyer dans Instagram.",
     "toast.badRegex": "L’expression régulière est invalide.",
+    "toast.badAccounts": "Un des comptes indiqués dans les filtres est illisible : corrige-le d’abord.",
     "toast.nothingSelected": "Rien à nettoyer dans la sélection.",
     "toast.copied": "Copié.",
     "toast.resetDone": "Paramètres réinitialisés.",
@@ -1814,7 +1968,7 @@
     "auto.target": "Quoi",
     "auto.filters": "Filtres",
     "auto.noFilter": "Aucun filtre",
-    "auto.noDms": "Les messages privés ne peuvent pas être nettoyés automatiquement (il faut la conversation ouverte).",
+    "auto.noDms": "Les messages privés ne peuvent pas être nettoyés automatiquement (il faut choisir une conversation).",
     "auto.tipOlderThan": "Astuce : utilise « Plus vieux que » dans les filtres pour garder ton activité récente.",
     "auto.name": "Nom",
     "auto.namePh": "ex. Ménage mensuel",
@@ -1833,9 +1987,15 @@
     "auto.next": "Prochain",
     "auto.soon": "bientôt",
     "auto.paused": "En pause",
+    "auto.switchedOff": "Instagram a réagi : règles automatiques désactivées, à toi de les réactiver plus tard.",
+    "auto.needsAccount": "Mise en pause : réactive-la pour la lier au compte connecté.",
+    "auto.otherAccount": "Créée pour un autre compte : elle ne tourne pas sur celui-ci.",
+    "auto.pausedByUpdate": "Tes règles automatiques sont en pause depuis la mise à jour",
+    "auto.pausedByUpdateHint": "Une règle est maintenant liée à un seul compte. Réactive les tiennes dans l’onglet Automatique, en étant connecté au bon compte.",
+    "auto.see": "Voir les règles",
     "auto.result": "{n} nettoyé(s)",
     "auto.resultFailed": "{n} nettoyé(s), {f} échec(s)",
-    "auto.resultStopped": "arrêté",
+    "auto.resultStopped": "arrêté, {n} nettoyé(s)",
     "auto.running": "Règle « {name} »",
     "auto.done": "« {name} » : {n} élément(s) nettoyé(s).",
     "pkg.intro": "Importe l’export de tes données Instagram pour retrouver des j’aime, enregistrements et abonnements que l’application ne liste plus, et pour voir tes statistiques. Tout est lu ici, dans ton navigateur.",
@@ -1856,6 +2016,7 @@
     "pkg.followers": "Abonnés",
     "pkg.messages": "Messages envoyés",
     "pkg.filtersNote": "Les filtres de l’onglet Nettoyage s’appliquent ici aussi (période, comptes épargnés, « ne me suit pas »…).",
+    "pkg.noFollowers": "Cet export ne contient pas tes abonnés : impossible de savoir qui te suit. Avec « Seulement ceux qui ne me suivent pas », aucun abonnement n’est proposé.",
     "pkg.unlike": "Retirer les j’aime",
     "pkg.likesDesc": "Tous les posts aimés de l’export, même ceux que « Ton activité » ne montre plus.",
     "pkg.unsave": "Retirer des enregistrements",
@@ -1917,9 +2078,9 @@
     "settings.adaptiveDesc": "Ralentit tout seul quand Instagram freine, puis réaccélère.",
     "settings.maxAttempts": "Tentatives par action",
     "settings.maxPasses": "Passes de vérification",
-    "settings.maxPassesDesc": "Commentaires et j’aime : relit « Ton activité » après le nettoyage pour reprendre ce qui serait revenu.",
+    "settings.maxPassesDesc": "Commentaires, j’aime et messages privés : nombre d’essais pour ce qui reviendrait. Tout est relu après chaque essai, et une dernière fois à la fin.",
     "settings.cooldown": "Pauses de sécurité",
-    "settings.cooldownDesc": "Une pause régulière évite le message « Action bloquée ». Recommandé : toutes les 100 à 200 actions.",
+    "settings.cooldownDesc": "Une pause régulière évite le message « Action bloquée ». Recommandé : toutes les 100 à 200 actions. Les messages privés ont leurs propres pauses, plus courtes : 30 s tous les 50 messages et 3 min tous les 250.",
     "settings.cooldownEvery": "Pause toutes les N actions",
     "settings.cooldownMinutes": "Durée de la pause",
     "settings.cooldownOff": "Sans pause, les longs nettoyages ont de fortes chances d’être bloqués.",
@@ -1955,6 +2116,7 @@
     "log.ready": "{brand} v{version} prêt — {shortcut} pour ouvrir.",
     "log.loggedIn": "Connecté en tant que {name}.",
     "log.noAccountName": "Compte reconnu par son identifiant, Instagram n’a pas donné son nom ({reason}).",
+    "log.noAccountPicture": "Photo de profil introuvable ({reason}).",
     "log.item": "{what} {who} : {text}",
     "log.paused": "En pause.",
     "log.resumed": "Reprise.",
@@ -1969,23 +2131,47 @@
     "log.halt.login": "Arrêt : session expirée ({error}).",
     "log.halt.checkpoint": "Arrêt : Instagram demande une vérification ({error}).",
     "log.halt.blocked": "Arrêt : action bloquée par Instagram ({error}).",
+    "log.halt.account": "Arrêt : un autre compte est connecté ({error}).",
+    "log.sessionTrimmed": "Sélection trop grande pour être gardée en entier : les {n} derniers éléments ne seront pas repris.",
+    "log.sessionDropped": "{n} élément(s) de la sélection d’origine n’ont pas été traités (sélection trop grande pour être gardée).",
+    "log.sessionUnverified": "{n} élément(s) nettoyé(s) avant l’interruption sont trop nombreux pour être revérifiés.",
+    "log.listCut": "{label} : Instagram n’a pas donné toute la liste ({n} éléments lus).",
+    "log.sessionNotSaved": "Le stockage du navigateur est plein : ce nettoyage ne pourra pas être repris.",
     "log.stopped": "Arrêté.",
     "log.unexpected": "Erreur inattendue : {error}",
     "log.finished": "Terminé : {done} nettoyé(s), {failed} échec(s), {skipped} ignoré(s).",
     "log.previewFinished": "Aperçu terminé : {matched} trouvé(s).",
     "log.rescan": "{label} : vérification, passe {pass}.",
     "log.reappeared": "{label} : un élément est revenu, nouvel essai.",
+    "log.unconfirmed": "{label} : {n} élément(s) sans réponse claire d’Instagram, et le nettoyage s’est arrêté avant de pouvoir vérifier. Ils sont comptés comme des échecs.",
+    "log.stillThere": "Toujours là après vérification : {what}",
     "log.listRetry": "Liste indisponible ({error}), essai {attempt}.",
     "log.collecting": "{label} : {n} chargé(s)…",
     "log.actionFailed": "Action impossible sur {n} élément(s) : {error}",
     "log.forbidden": "Refusé par Instagram : {what}",
+    "log.othersPosts": "{n} publication(s) d’autres comptes, que tu as seulement cosignées, sont laissées de côté.",
+    "log.verifiedKept": "Compte certifié, laissé de côté : {what}",
     "log.itemFailed": "Échec : {what}",
-    "log.cooldown": "Pause de sécurité de {minutes} min après {n} actions.",
+    "log.cooldown": "Pause de sécurité de {time} après {n} actions.",
+    "log.dmRead": "Conversation lue : {read} message(s), dont {mine} à toi. Laissés de côté : {hidden} éphémère(s), {unclear} d’auteur incertain.",
+    "log.dmIncomplete": "Instagram n’a pas donné toute la conversation ({n} messages lus) : relance pour tenter d’obtenir la suite.",
+    "log.dmUnchecked": "Les derniers messages retirés n’ont pas pu être revérifiés : si Instagram a refusé, il peut en rester un ou deux.",
+    "log.dmPageMode": "Lecture directe impossible ({reason}) : passage par l’écran, plus lent. Garde la conversation ouverte et visible.",
+    "log.dmNoUnsend": "D’après Instagram, cette conversation ne permet pas d’annuler l’envoi. J’essaie quand même, et je m’arrête vite si c’est refusé.",
+    "log.dmRefused": "Message toujours là après l’essai : {reason}.",
+    "log.dmNotProven": "Message ignoré : rien ne prouve qu’il est de toi. Refais un aperçu.",
+    "log.dmHidden": "Onglet caché : la lecture à l’écran attend que tu y reviennes.",
+    "log.dmCameBack": "Un message retiré est réapparu : Instagram l’a refusé. Il sera compté comme un échec.",
+    "log.dmNotFound": "La page ne charge plus les anciens messages : arrêt. Recharge Instagram puis relance un aperçu.",
+    "log.dmStopped": "{n} refus de suite : arrêt. Les vieux messages (avant 2022 environ) ne peuvent parfois être retirés que depuis l’application mobile.",
+    "log.dmMany": "{n} messages retirés d’affilée : Instagram bloque parfois vers 700. Une pause d’un jour est plus sûre.",
     "log.bulkFallback": "Action groupée indisponible ({error}) : passage élément par élément.",
     "log.loadingFollowers": "Chargement de tes abonnés… ({n})",
     "log.followersLoaded": "{n} abonnés chargés.",
     "log.packageLoaded": "Export chargé : {likes} j’aime, {saved} enregistrements, {following} abonnements, {comments} commentaires.",
-    "log.autoStart": "Règle automatique « {name} » lancée."
+    "log.autoStart": "Règle automatique « {name} » lancée.",
+    "log.rulesPaused": "Règles automatiques mises en pause par la mise à jour : réactive-les pour les lier à ton compte.",
+    "log.rulesOff": "Règles automatiques désactivées après la réaction d’Instagram."
   };
 
   // src/i18n/index.ts
@@ -1993,11 +2179,11 @@
   var currentLang = y3("fr");
   function t4(key, params) {
     const dict = dictionaries[currentLang.value];
-    let text = dict[key] ?? fr[key] ?? key;
+    let text2 = dict[key] ?? fr[key] ?? key;
     if (params) {
-      text = text.replace(/\{(\w+)\}/g, (m5, k4) => params[k4] !== void 0 ? String(params[k4]) : m5);
+      text2 = text2.replace(/\{(\w+)\}/g, (m5, k4) => params[k4] !== void 0 ? String(params[k4]) : m5);
     }
-    return text;
+    return text2;
   }
   var fmt = (n3) => n3.toLocaleString(currentLang.value);
   function detectLang() {
@@ -2012,7 +2198,7 @@
     const skip = () => {
       while (i5 < src.length && (src[i5] === " " || src[i5] === "," || src[i5] === "\n" || src[i5] === "	" || src[i5] === "\r")) i5++;
     };
-    const str = () => {
+    const str2 = () => {
       const start = i5++;
       while (i5 < src.length && src[i5] !== '"') {
         if (src[i5] === "\\") i5++;
@@ -2060,7 +2246,7 @@
           node.args.push(expr(depth + 1));
         }
       }
-      if (src[i5] === '"') return str();
+      if (src[i5] === '"') return str2();
       return word();
     };
     return expr(0);
@@ -2072,12 +2258,12 @@
   }
   function asBloksMap(node) {
     if (!isCall(node) || node.args.length !== 2) return null;
-    const [keys, vals] = node.args;
-    if (!isCall(keys) || !isCall(vals) || keys.fn !== vals.fn || keys.fn === node.fn) return null;
-    if (!keys.args.length || keys.args.length !== vals.args.length) return null;
-    if (!keys.args.every((k4) => typeof k4 === "string")) return null;
+    const [keys2, vals] = node.args;
+    if (!isCall(keys2) || !isCall(vals) || keys2.fn !== vals.fn || keys2.fn === node.fn) return null;
+    if (!keys2.args.length || keys2.args.length !== vals.args.length) return null;
+    if (!keys2.args.every((k4) => typeof k4 === "string")) return null;
     const out = {};
-    keys.args.forEach((k4, idx) => {
+    keys2.args.forEach((k4, idx) => {
       out[k4] = unwrapConst(vals.args[idx]);
     });
     return out;
@@ -2098,12 +2284,12 @@
     }
     return out;
   }
-  function readBloksAnswer(text) {
+  function readBloksAnswer(text2) {
     let json;
     try {
-      json = JSON.parse(String(text).replace(/^\s*for\s*\(;;\);/, ""));
+      json = JSON.parse(String(text2).replace(/^\s*for\s*\(;;\);/, ""));
     } catch {
-      return { json: null, error: { code: "format", summary: "Not JSON", login: /<html|accounts\/login/i.test(text) } };
+      return { json: null, error: { code: "format", summary: "Not JSON", login: /<html|accounts\/login/i.test(text2) } };
     }
     if (json && typeof json === "object" && json.error) {
       const summary = String(json.errorSummary || json.errorDescription || `Error ${json.error}`);
@@ -2114,13 +2300,13 @@
   function scanBloks(json, needles) {
     const maps = [];
     const calls = [];
-    let unreadable = 0;
+    let unreadable2 = 0;
     for (const s5 of bloksStrings(json, needles)) {
       let tree;
       try {
         tree = parseBloksExpr(s5);
       } catch {
-        unreadable++;
+        unreadable2++;
         continue;
       }
       walkBloks(tree, (node) => {
@@ -2136,7 +2322,7 @@
         }
       });
     }
-    return { maps, calls, unreadable };
+    return { maps, calls, unreadable: unreadable2 };
   }
   function stringifyParams(params) {
     const out = {};
@@ -2173,7 +2359,7 @@
     }
     return n3 > 0n ? n3.toString() : null;
   }
-  var mediaPk = (id) => String(id).split("_")[0];
+  var mediaPk = (id2) => String(id2).split("_")[0];
   function shortcodeFromUrl(url) {
     const m5 = /instagram\.com\/(?:[\w.]+\/)?(?:p|reels?|tv)\/([A-Za-z0-9_-]{5,})/i.exec(url) ?? /^\/(?:p|reels?|tv)\/([A-Za-z0-9_-]{5,})/.exec(url);
     return m5 ? m5[1] : null;
@@ -2221,36 +2407,102 @@
   var IG_APP_ID = "936619743392459";
   var ASBD_ID = "359341";
   var IgApiError = class extends Error {
-    constructor(kind, status, message, body) {
+    constructor(kind, status, message, body, code, retryAfterMs) {
       super(message);
       this.kind = kind;
       this.status = status;
       this.body = body;
+      this.code = code;
+      this.retryAfterMs = retryAfterMs;
       this.name = "IgApiError";
     }
     kind;
     status;
     body;
+    code;
+    retryAfterMs;
   };
-  var isFatal = (err2) => err2 instanceof IgApiError && (err2.kind === "login" || err2.kind === "checkpoint" || err2.kind === "blocked");
+  var HALTS = ["login", "checkpoint", "account", "blocked"];
+  var isFatal = (err2) => err2 instanceof IgApiError && HALTS.includes(err2.kind);
+  var endsJob = (err2) => isFatal(err2) || err2 instanceof IgApiError && (err2.kind === "drift" || err2.kind === "refused" || err2.kind === "rate");
   var LOGIN_RE = /login_required|not.?logged|log ?in/i;
   var BLOCK_RE = /feedback_required|please wait a few minutes|action.?blocked|try again later|spam|restrict/i;
   var CHECKPOINT_RE = /checkpoint_required|challenge_required|consent_required/i;
   function classifyFailure(status, body) {
-    const text = typeof body === "string" ? body : JSON.stringify(body ?? "");
+    const text2 = typeof body === "string" ? body : JSON.stringify(body ?? "");
     const msg = `${body?.message ?? ""} ${body?.error_type ?? ""} ${body?.feedback_title ?? ""}`;
     if (CHECKPOINT_RE.test(msg) || body?.checkpoint_url || body?.challenge) return "checkpoint";
+    if (body?.spam || /feedback_required|please wait a few minutes/i.test(msg)) return "blocked";
     if (status === 401 || body?.require_login || LOGIN_RE.test(String(body?.message ?? ""))) return "login";
-    if (body?.spam || BLOCK_RE.test(msg)) return "blocked";
+    if (BLOCK_RE.test(msg)) return "blocked";
     if (status === 429) return "rate";
     if (status === 404 || /not.?found|does not exist|media_not_found|deleted/i.test(msg)) return "notfound";
-    if (status === 403) return /login/i.test(text) ? "login" : "forbidden";
+    if (status === 403) return /login/i.test(text2) ? "login" : "forbidden";
     if (status >= 500) return "server";
     return "fail";
   }
-  async function readText(resp) {
-    return resp.text().catch(() => "");
+  var CODE = {
+    login: [1357001],
+    /** Page tokens out of date: the request was turned down before doing anything. */
+    stale: [1357004, 1357054],
+    rate: [1675004],
+    blocked: [368, 1390008, 1404006, 1404078],
+    /** Unknown document id, missing variable: the web app has moved on. */
+    changed: [1675002, 1675012]
+  };
+  function graphFailure(json) {
+    const first2 = Array.isArray(json?.errors) ? json.errors.find((e4) => e4 && typeof e4 === "object") : null;
+    const top = json?.error !== void 0 && json?.error !== null && json.error !== false;
+    const spam = json?.spam === true;
+    if (!first2 && !top && !spam && json?.status !== "fail") return null;
+    const code = Number(first2?.code ?? first2?.api_error_code ?? first2?.extensions?.code ?? (typeof json.error === "object" ? json.error?.code : json.error)) || void 0;
+    const message = [first2?.message, first2?.summary, first2?.description, json.errorSummary, json.errorDescription, json.message].filter((x5) => typeof x5 === "string" && !!x5).join(" — ").slice(0, 300) || (code ? `code ${code}` : "GraphQL error");
+    const is = (list) => code !== void 0 && list.includes(code);
+    let kind = "fail";
+    if (CHECKPOINT_RE.test(message)) kind = "checkpoint";
+    else if (is(CODE.login) || /login_required|requires_reauth/i.test(message)) kind = "login";
+    else if (is(CODE.stale)) kind = "stale";
+    else if (is(CODE.rate) || /rate limit/i.test(message)) kind = "rate";
+    else if (spam || is(CODE.blocked) || /feedback_required|action.?blocked|please wait a few minutes/i.test(message)) kind = "blocked";
+    else if (is(CODE.changed)) kind = "drift";
+    return { kind, code, message };
   }
+  function bloksFailure(resp, answer) {
+    const { error } = answer;
+    const json = answer.json;
+    if (!error && resp.ok && json?.status !== "fail") return null;
+    const message = String(error?.summary || json?.message || `HTTP ${resp.status}`).slice(0, 300);
+    const code = Number(error?.code);
+    if (CODE.blocked.includes(code)) return { kind: "blocked", message };
+    if (CODE.rate.includes(code)) return { kind: "rate", message };
+    const kind = classifyFailure(resp.status, { ...json, message: `${json?.message ?? ""} ${error && error.code !== "format" ? error.summary : ""}`.trim() });
+    if (kind === "blocked" || kind === "checkpoint") return { kind, message };
+    if (error?.login || CODE.login.includes(code)) return { kind: "login", message };
+    if (error?.code === "format" && kind !== "rate" && kind !== "login") return { kind: "drift", message };
+    return { kind, message };
+  }
+  function parseGraph(raw) {
+    const text2 = raw.replace(/^\s*for\s*\(;;\);/, "").trim();
+    try {
+      return JSON.parse(text2);
+    } catch {
+      const line = text2.split("\n", 1)[0];
+      try {
+        const first2 = JSON.parse(line);
+        return first2 && typeof first2 === "object" ? first2 : void 0;
+      } catch {
+        return void 0;
+      }
+    }
+  }
+  var jazoest = (dtsg) => {
+    let sum = 0;
+    for (let i5 = 0; i5 < dtsg.length; i5++) sum += dtsg.charCodeAt(i5);
+    return `2${sum}`;
+  };
+  var GRAPH_TIMEOUT = 2e4;
+  var ACTION_TIMEOUT = 45e3;
+  var READ_PAUSES = [6e4, 3 * 6e4, 10 * 6e4];
   var backoff = (attempt) => Math.min(12e4, 2e3 * 2 ** attempt);
   var APPS = {
     comments: {
@@ -2306,14 +2558,14 @@
     }
     const out = [];
     for (const m5 of maps) {
-      const id = s4(m5.comment_id);
+      const id2 = s4(m5.comment_id);
       const postId = mediaPk(s4(m5.post_id));
-      if (!/^\d+$/.test(id) || !/^\d+$/.test(postId)) continue;
+      if (!/^\d+$/.test(id2) || !/^\d+$/.test(postId)) continue;
       if (no(m5.user_created_this_comment) || no(m5.should_include_checkbox) || no(m5.is_selectable)) continue;
       const code = s4(m5.post_media_code);
       const ctx = posts.get(s4(m5.post_id));
       out.push({
-        key: id,
+        key: id2,
         category: "comments",
         mediaId: postId,
         text: s4(m5.comment_text),
@@ -2361,7 +2613,13 @@
   var InstagramApi = class {
     constructor(cfg) {
       this.cfg = cfg;
-      this.fetchImpl = cfg.fetch ?? ((input, init) => window.fetch(input, init));
+      const send = cfg.fetch ?? ((input, init) => window.fetch(input, init));
+      this.fetchImpl = async (input, init) => {
+        const resp = await send(input, init);
+        const date = Date.parse(resp.headers.get("date") ?? "");
+        if (date) this.openedAt = Math.max(this.openedAt ?? -Infinity, date - performance.now());
+        return resp;
+      };
       this.sleep = cfg.sleep ?? sleep;
       this.now = cfg.now ?? Date.now;
     }
@@ -2371,6 +2629,12 @@
     sleep;
     now;
     reqCounter = 0;
+    /** Instagram's time when the page was opened. Kept against the page's own clock, which nobody corrects. */
+    openedAt = null;
+    /** How far ahead of this computer Instagram's clock is: its dates are compared with the time of your click. */
+    get clockGap() {
+      return this.openedAt === null ? 0 : this.openedAt + performance.now() - this.now();
+    }
     set hooks(h5) {
       this.cfg.hooks = h5;
     }
@@ -2386,26 +2650,31 @@
       this.stats.lastPing = ms;
       this.stats.avgPing = this.stats.avgPing ? Math.round(this.stats.avgPing * 0.85 + ms * 0.15) : ms;
     }
-    /** fetch with retries on network errors, 5xx and 429. Returns the final response. */
-    async send(route, url, init, signal, maxRetries, tolerate5xx = false, maxRateLimits = 6) {
+    /** fetch with retries on network errors, 5xx and 429. Returns the final response and its body. */
+    async send(route, url, init, signal, { maxRetries = 3, maxRateLimits = 6, tolerate5xx = false, action = false }) {
       let failures = 0;
       let limits = 0;
       for (; ; ) {
         throwIfAborted(signal);
         const started = this.now();
         let resp;
+        let text2;
         try {
-          resp = await this.fetchImpl(url, { ...init, credentials: "include", signal });
+          if (action) ({ resp, text: text2 } = await this.fetchText(url, init, void 0, ACTION_TIMEOUT));
+          else {
+            resp = await this.fetchImpl(url, { ...init, credentials: "include", signal });
+            text2 = await resp.text();
+            this.stats.requests++;
+            this.recordPing(this.now() - started);
+          }
         } catch (err2) {
           if (isAbortError(err2) || signal?.aborted) throw err2;
-          if (++failures > maxRetries) throw new IgApiError("network", 0, `Network error: ${err2.message}`);
+          if (++failures > maxRetries) throw err2 instanceof IgApiError ? err2 : new IgApiError("network", 0, `Network error: ${err2.message}`);
           const wait = backoff(failures);
           this.cfg.hooks?.onRetry?.("network", failures, wait);
-          await this.sleep(wait, signal);
+          await this.hold(wait, signal);
           continue;
         }
-        this.stats.requests++;
-        this.recordPing(this.now() - started);
         if (resp.status === 429) {
           if (++limits > maxRateLimits) throw new IgApiError("rate", 429, "Rate limited too many times in a row");
           const retryAfter = Number(resp.headers.get("retry-after"));
@@ -2413,18 +2682,23 @@
           this.stats.rateLimits++;
           this.stats.rateLimitedMs += waitMs;
           this.cfg.hooks?.onRateLimit?.({ waitMs, route });
-          await this.sleep(waitMs, signal);
+          await this.hold(waitMs, signal);
           continue;
         }
         if (resp.status >= 500 && !tolerate5xx) {
           if (++failures > maxRetries) throw new IgApiError("server", resp.status, `Server error ${resp.status}`);
           const wait = backoff(failures);
           this.cfg.hooks?.onRetry?.(`HTTP ${resp.status}`, failures, wait);
-          await this.sleep(wait, signal);
+          await this.hold(wait, signal);
           continue;
         }
-        return resp;
+        return { resp, text: text2 };
       }
+    }
+    /** Waits before sending again. Minutes may go by: the user may have paused, or switched account meanwhile. */
+    async hold(ms, signal) {
+      await this.sleep(ms, signal);
+      await this.cfg.gate?.();
     }
     // ---- REST --------------------------------------------------------------------------
     async rest(method, path, opts = {}) {
@@ -2443,16 +2717,19 @@
         body = new URLSearchParams(opts.form ?? {}).toString();
       }
       const route = `${method} ${path.replace(/\d{5,}/g, ":id")}`;
-      const resp = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, opts.maxRetries ?? 3, false, opts.maxRateLimits);
+      const { resp, text: text2 } = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, {
+        maxRetries: opts.maxRetries,
+        maxRateLimits: opts.maxRateLimits,
+        action: method === "POST"
+      });
       if (/\/accounts\/login|\/challenge\//.test(resp.url)) {
         throw new IgApiError(/challenge/.test(resp.url) ? "checkpoint" : "login", resp.status, "Redirected to login");
       }
-      const text = await readText(resp);
       let json = null;
       try {
-        json = text ? JSON.parse(text) : {};
+        json = text2 ? JSON.parse(text2) : {};
       } catch {
-        const kind = /"viewerId":null|accounts\/login/.test(text) ? "login" : resp.status === 404 ? "notfound" : "drift";
+        const kind = /"viewerId":null|accounts\/login/.test(text2) ? "login" : resp.status === 404 ? "notfound" : "drift";
         throw new IgApiError(kind, resp.status, `Unexpected ${resp.headers.get("content-type") ?? "answer"} (HTTP ${resp.status})`);
       }
       if (!resp.ok || json?.status === "fail") {
@@ -2466,8 +2743,7 @@
     async bloks(appId, type, params, signal, opts = {}) {
       for (let attempt = 0; ; attempt++) {
         const tokens = await this.cfg.getBloksTokens(attempt > 0, signal);
-        let j3 = 0;
-        for (let i5 = 0; i5 < tokens.dtsg.length; i5++) j3 += tokens.dtsg.charCodeAt(i5);
+        await this.cfg.gate?.();
         const form = new URLSearchParams({
           ...tokens.extra ?? {},
           __d: "www",
@@ -2477,27 +2753,25 @@
           __comet_req: "7",
           __crn: "comet.igweb.PolarisYourActivityInteractionsRoute",
           fb_dtsg: tokens.dtsg,
-          jazoest: `2${j3}`,
+          jazoest: jazoest(tokens.dtsg),
           lsd: tokens.lsd,
           params: JSON.stringify(params)
         });
         const url = this.url("/async/wbloks/fetch/", { appid: appId, type, __bkv: tokens.bkv });
-        const resp = await this.send(`BLOKS ${appId}`, url, {
+        const { resp, text: text2 } = await this.send(`BLOKS ${appId}`, url, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded", "X-FB-LSD": tokens.lsd, "X-ASBD-ID": ASBD_ID },
           body: form.toString()
-        }, signal, 3, opts.tolerate5xx);
+        }, signal, { tolerate5xx: opts.action, action: opts.action });
         if (/\/accounts\/login/.test(resp.url)) throw new IgApiError("login", resp.status, "Redirected to login");
         if (resp.status >= 500) return { json: null, uncertain: true };
-        const text = await readText(resp);
-        const answer = readBloksAnswer(text);
-        if (answer.error) {
-          if (answer.error.login) throw new IgApiError("login", resp.status, answer.error.summary, answer.json);
-          if (attempt === 0 && answer.error.code !== "format") continue;
-          const kind = answer.error.code === "format" ? "drift" : classifyFailure(resp.status, { message: answer.error.summary });
-          throw new IgApiError(kind === "fail" ? "drift" : kind, resp.status, answer.error.summary, answer.json);
-        }
-        return { json: answer.json, uncertain: false };
+        const answer = readBloksAnswer(text2);
+        const failure = bloksFailure(resp, answer);
+        if (!failure) return { json: answer.json, uncertain: false };
+        const { kind, message } = failure;
+        const stop2 = kind === "blocked" || kind === "checkpoint" || kind === "login" || kind === "rate";
+        if (attempt === 0 && !stop2 && answer.error?.code !== "format") continue;
+        throw new IgApiError(kind === "fail" ? "drift" : kind, resp.status, message, answer.json);
       }
     }
     /** One page of Your activity (comments or likes). */
@@ -2517,50 +2791,192 @@
       }
       const json = res.json;
       const rowKey = kind === "comments" ? "comment_id" : "media_code";
-      const scan = scanBloks(json, [rowKey, app.next, "post_id"]);
-      const items = kind === "comments" ? parseCommentRows(scan.maps, this.now()) : parseLikeRows(scan.maps);
-      const nextCall = scan.calls.find((c4) => c4.appId === app.next);
+      const scan2 = scanBloks(json, [rowKey, app.next, "post_id"]);
+      const items = kind === "comments" ? parseCommentRows(scan2.maps, this.now()) : parseLikeRows(scan2.maps);
+      const nextCall = scan2.calls.find((c4) => c4.appId === app.next);
       const foundIds = findIdsAfter(json, app.action);
       const fromNext = nextCall ? [Number(s4(nextCall.params.container_id)), Number(s4(nextCall.params.element_id))].filter((n3) => n3 > 0) : [];
-      const rowsSeen = scan.maps.filter((m5) => m5[rowKey] !== void 0).length;
+      const rowsSeen = scan2.maps.filter((m5) => m5[rowKey] !== void 0).length;
       return {
         items,
         next: nextCall ? stringifyParams(nextCall.params) : null,
         ids: foundIds.length >= 2 ? foundIds.slice(0, 2) : fromNext.length === 2 ? fromNext : ids,
-        unreadable: scan.unreadable + Math.max(0, rowsSeen - items.length - skippedRows(scan.maps, rowKey))
+        // Even an empty screen is drawn by some expression: without any, this is not the list.
+        unreadable: scan2.unreadable + Math.max(0, rowsSeen - items.length - skippedRows(scan2.maps, rowKey)) + (bloksStrings(json, [""]).length ? 0 : 1)
       };
     }
     /** The Your activity bulk action: delete comments / unlike posts. */
     async activityAction(kind, items, query, ids, signal) {
       const app = APPS[kind];
       const [container, element] = ids.length >= 2 ? ids : app.defaults;
-      const keys = items.map((it) => kind === "comments" ? `${it.mediaId}:${it.key}` : it.key);
+      const keys2 = items.map((it) => kind === "comments" ? `${it.mediaId}:${it.key}` : it.key);
       return this.bloks(app.action, "action", {
         content_container_id: container,
         content_element_id: element,
         content_spinner_id: element + 1,
         ...activityState(query),
-        items_for_action: keys.join(","),
-        number_of_items: keys.length
-      }, signal, { tolerate5xx: true });
+        items_for_action: keys2.join(","),
+        number_of_items: keys2.length
+      }, signal, { action: true });
+    }
+    // ---- GraphQL ---------------------------------------------------------------------------
+    /** Version of each operation that answered last. */
+    goodDocuments = /* @__PURE__ */ new Map();
+    documentsFor(op) {
+      const list = [];
+      const add = (d4) => {
+        if (d4 && !list.some((x5) => x5.docId === d4.docId)) list.push(d4);
+      };
+      const page = this.cfg.pageDocument?.(op.name);
+      const live = page && /^\d+$/.test(page.docId) ? { docId: page.docId, flags: page.flags ?? op.documents[0]?.flags ?? {} } : null;
+      add(this.goodDocuments.get(op.name));
+      if (!op.mutation) add(live);
+      op.documents.forEach(add);
+      add(live);
+      return list;
+    }
+    /**
+     * Runs one operation of the web app and returns `data[op.root]` (null when the answer has none).
+     * Reads are retried and wait out rate limits. Mutations are sent once: the caller decides.
+     */
+    /** `waits` stops the pauses between two tries, when the request itself must go to its end. */
+    async graphql(op, variables, signal, waits = signal) {
+      let last;
+      for (const doc of this.documentsFor(op)) {
+        try {
+          const data = await (op.mutation ? this.graphOnce(op, doc, variables, signal) : this.graphRead(op, doc, variables, signal, waits));
+          this.goodDocuments.set(op.name, doc);
+          return data;
+        } catch (err2) {
+          if (!(err2 instanceof IgApiError) || err2.kind !== "drift") throw err2;
+          if (op.mutation && !CODE.changed.includes(err2.code ?? 0)) throw err2;
+          last = err2;
+        }
+      }
+      throw last ?? new IgApiError("drift", 0, `${op.name}: no known version`);
+    }
+    async graphRead(op, doc, variables, signal, waits = signal) {
+      let failures = 0;
+      let limits = 0;
+      let retried = false;
+      for (; ; ) {
+        try {
+          return await this.graphOnce(op, doc, variables, signal);
+        } catch (err2) {
+          if (!(err2 instanceof IgApiError)) throw err2;
+          if (err2.kind === "rate") {
+            if (limits >= READ_PAUSES.length) throw new IgApiError("blocked", 429, err2.message, void 0, err2.code);
+            await this.limitPause(err2.retryAfterMs ?? READ_PAUSES[limits], op.name, waits);
+            limits++;
+          } else if ((err2.kind === "network" || err2.kind === "server") && failures < 3) {
+            const wait = backoff(++failures);
+            this.cfg.hooks?.onRetry?.(err2.kind === "network" ? "network" : `HTTP ${err2.status}`, failures, wait);
+            await this.hold(wait, waits);
+          } else if (err2.kind === "fail" && !retried) {
+            retried = true;
+            await this.hold(2e3, waits);
+          } else throw err2;
+        }
+      }
+    }
+    /** Waits after a "slow down" answer, and tells the run about it. */
+    async limitPause(waitMs, route, signal) {
+      this.stats.rateLimits++;
+      this.stats.rateLimitedMs += waitMs;
+      this.cfg.hooks?.onRateLimit?.({ waitMs, route });
+      await this.hold(waitMs, signal);
+    }
+    /** One request. Only repeated when Instagram refused the page tokens, which means nothing was done. */
+    async graphOnce(op, doc, variables, signal) {
+      if (!this.cfg.getGraphTokens) throw new IgApiError("drift", 0, "GraphQL is not available here");
+      let refused = null;
+      for (; ; ) {
+        const tokens = await this.cfg.getGraphTokens(refused, signal);
+        throwIfAborted(signal);
+        if (refused !== null) await this.cfg.gate?.();
+        const form = new URLSearchParams({
+          ...tokens.extra ?? {},
+          __d: "www",
+          __user: "0",
+          __a: "1",
+          __req: (++this.reqCounter).toString(36),
+          __comet_req: "7",
+          fb_dtsg: tokens.dtsg,
+          jazoest: jazoest(tokens.dtsg),
+          ...tokens.lsd ? { lsd: tokens.lsd } : {},
+          fb_api_caller_class: "RelayModern",
+          fb_api_req_friendly_name: op.name,
+          server_timestamps: "true",
+          variables: JSON.stringify({ ...variables, ...doc.flags }),
+          doc_id: doc.docId
+        });
+        const headers = {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-FB-Friendly-Name": op.name,
+          "X-IG-App-ID": IG_APP_ID,
+          "X-ASBD-ID": ASBD_ID
+        };
+        if (tokens.lsd) headers["X-FB-LSD"] = tokens.lsd;
+        const csrf = this.cfg.getCsrf();
+        if (csrf) headers["X-CSRFToken"] = csrf;
+        const { resp, text: text2 } = await this.fetchText(this.url("/api/graphql"), { method: "POST", headers, body: form.toString() }, signal);
+        if (/\/accounts\/login/.test(resp.url)) throw new IgApiError("login", resp.status, "Redirected to login");
+        if (/\/(challenge|checkpoint)\//.test(resp.url)) throw new IgApiError("checkpoint", resp.status, "Redirected to a security check");
+        if (resp.status === 429) {
+          const after = Number(resp.headers.get("retry-after"));
+          throw new IgApiError("rate", 429, "Rate limit (HTTP 429)", void 0, void 0, after > 0 ? after * 1e3 + 500 : void 0);
+        }
+        if (resp.status >= 500) throw new IgApiError("server", resp.status, `Server error ${resp.status}`);
+        const json = parseGraph(text2);
+        const failure = json === void 0 ? { kind: "stale", code: void 0, message: "Page tokens refused" } : graphFailure(json);
+        const data = json?.data?.[op.root];
+        if (failure?.kind === "blocked") throw new IgApiError("blocked", resp.status, failure.message, void 0, failure.code);
+        if (resp.status === 401 || json?.require_login) throw new IgApiError("login", resp.status, failure?.message ?? "Logged out");
+        if (!failure && !resp.ok) throw new IgApiError("fail", resp.status, `HTTP ${resp.status}`);
+        if (!failure) return data ?? null;
+        if (failure.kind === "stale") {
+          if (refused === null) {
+            refused = tokens.dtsg;
+            continue;
+          }
+          throw new IgApiError("drift", resp.status, `${failure.message}: reload the page`, void 0, failure.code);
+        }
+        if (!op.mutation && failure.kind === "fail" && data !== null && data !== void 0) return data;
+        throw new IgApiError(failure.kind, resp.status, failure.message, void 0, failure.code);
+      }
+    }
+    /** fetch + body under one time limit; a timeout is a network error, not a user abort. */
+    async fetchText(url, init, signal, limit = GRAPH_TIMEOUT) {
+      throwIfAborted(signal);
+      const inner = new AbortController();
+      const abort = () => inner.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      const timer = setTimeout(abort, limit);
+      const started = this.now();
+      try {
+        const resp = await this.fetchImpl(url, { ...init, credentials: "include", signal: inner.signal });
+        const text2 = await resp.text();
+        this.stats.requests++;
+        this.recordPing(this.now() - started);
+        return { resp, text: text2 };
+      } catch (err2) {
+        if (signal?.aborted) throw new AbortedError();
+        throw new IgApiError("network", 0, inner.signal.aborted ? "No answer in time" : `Network error: ${err2.message}`);
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+      }
     }
     // ---- account ---------------------------------------------------------------------------
     /**
-     * Name of the logged-in account. One try per route and no waiting: the id in the cookies is
-     * enough to work, and /users/{id}/info/ answers 429 for good to many accounts on the web.
+     * Name of the logged-in account, for when the page itself does not tell (see platform/session).
+     * One try, no waiting. This form also holds private details (email, phone): only the name is read.
      */
-    async ownAccount(userId, signal) {
-      const once = { signal, maxRetries: 0, maxRateLimits: 0 };
-      try {
-        const res2 = await this.rest("GET", "/api/v1/accounts/edit/web_form_data/", once);
-        const form = res2?.form_data;
-        if (form?.username) return { pk: userId, username: form.username, full_name: form.first_name || void 0 };
-      } catch (err2) {
-        if (signal?.aborted || isFatal(err2)) throw err2;
-      }
-      const res = await this.rest("GET", `/api/v1/users/${userId}/info/`, once);
-      if (!res.user?.username) throw new IgApiError("drift", 200, "No account name in the answer");
-      return { ...res.user, pk: userId };
+    async accountFormName(userId, signal) {
+      const res = await this.rest("GET", "/api/v1/accounts/edit/web_form_data/", { signal, maxRetries: 0, maxRateLimits: 0 });
+      const form = res?.form_data;
+      if (!form?.username) throw new IgApiError("drift", 200, "No account name in the answer");
+      return { pk: userId, username: String(form.username), full_name: form.first_name || void 0 };
     }
     async userByUsername(username, signal) {
       const res = await this.rest("GET", "/api/v1/users/web_profile_info/", { query: { username }, signal, maxRetries: 1 });
@@ -2605,7 +3021,7 @@
         "/api/v1/feed/saved/posts/",
         { query: { max_id: maxId }, signal }
       );
-      return { ...res, items: (res.items ?? []).map((it) => it.media ?? it) };
+      return { ...res, items: Array.isArray(res.items) ? res.items.map((it) => it.media ?? it) : void 0 };
     }
     // ---- actions -----------------------------------------------------------------------------
     /** Tries each route in turn while the previous one looks gone (404 / HTML instead of JSON). */
@@ -2739,8 +3155,8 @@ ${rows.join("\n")}`;
         const href = safeHref(r4.url);
         const when = r4.timestamp ? `<time>${escapeHtml(new Date(r4.timestamp).toLocaleString())}</time>` : "";
         const who = r4.owner ? `<b>@${escapeHtml(r4.owner)}</b>` : "";
-        const text = escapeHtml(r4.text).replace(/\n/g, "<br>") || "<i>—</i>";
-        return `<div class="it">${when}${who}<p>${text}</p>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a>` : ""}</div>`;
+        const text2 = escapeHtml(r4.text).replace(/\n/g, "<br>") || "<i>—</i>";
+        return `<div class="it">${when}${who}<p>${text2}</p>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a>` : ""}</div>`;
       }).join("\n");
       return `<section><h2>${escapeHtml(where)} <small>${list.length}</small></h2>${items}</section>`;
     }).join("\n");
@@ -3252,9 +3668,9 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     }
   }
   var stripBom = (s5) => s5.charCodeAt(0) === 65279 ? s5.slice(1) : s5;
-  function parseJson(text) {
+  function parseJson(text2) {
     try {
-      return JSON.parse(stripBom(text));
+      return JSON.parse(stripBom(text2));
     } catch {
       return null;
     }
@@ -3377,10 +3793,10 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     for (const item of readArray(data)) {
       const map = item?.string_map_data ?? {};
       const labels = labelMap(item);
-      const text = map.Comment?.value ?? labels.Comment;
-      if (text === void 0) continue;
+      const text2 = map.Comment?.value ?? labels.Comment;
+      if (text2 === void 0) continue;
       out.push({
-        text: fixText(String(text)),
+        text: fixText(String(text2)),
         owner: fixText(String(map["Media Owner"]?.value ?? labels["Media Owner"] ?? "")),
         timestamp: toMs(map.Time?.timestamp ?? labels["Time#ts"] ?? labels.Time ?? item.timestamp),
         reel
@@ -3431,10 +3847,10 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const out = emptyExport();
     const threads = /* @__PURE__ */ new Map();
     const followers = /* @__PURE__ */ new Map();
-    for (const [rawPath, text] of files) {
+    for (const [rawPath, text2] of files) {
       const path = rawPath.replace(/\\/g, "/");
       if (!WANTED_RE.test(path)) continue;
-      const data = parseJson(text);
+      const data = parseJson(text2);
       if (data === null) continue;
       out.files++;
       if (RE.liked.test(path)) out.likes.push(...parseLikedPosts(data));
@@ -3458,9 +3874,9 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
         const m5 = RE.thread.exec(path);
         const parsed = m5 ? parseThreadFile(data) : null;
         if (m5 && parsed) {
-          const id = m5[1];
-          let t5 = threads.get(id);
-          if (!t5) threads.set(id, t5 = { title: parsed.title, participants: /* @__PURE__ */ new Set(), messages: [] });
+          const id2 = m5[1];
+          let t5 = threads.get(id2);
+          if (!t5) threads.set(id2, t5 = { title: parsed.title, participants: /* @__PURE__ */ new Set(), messages: [] });
           parsed.participants.forEach((p5) => t5.participants.add(p5));
           t5.messages.push(...parsed.messages);
         }
@@ -3485,13 +3901,13 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   function buildThreads(raw, displayName) {
     const me = displayName || guessMe(raw);
     const out = [];
-    for (const [id, t5] of raw) {
+    for (const [id2, t5] of raw) {
       const participants = [...t5.participants];
       const others = participants.filter((p5) => p5 !== me);
       const mine = t5.messages.filter((m5) => me !== null && m5.sender === me).map((m5) => ({ ...m5, mine: true })).sort((a5, b3) => a5.timestamp - b3.timestamp);
       out.push({
-        id,
-        title: t5.title || others.join(", ") || id,
+        id: id2,
+        title: t5.title || others.join(", ") || id2,
         participants,
         group: participants.length > 2,
         mine,
@@ -3559,14 +3975,24 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     }
   }
   var normalizeText = (s5) => s5.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-  function parseAccounts(text) {
-    const out = /* @__PURE__ */ new Set();
-    for (const raw of text.split(/[\s,;]+/)) {
-      const m5 = /(?:instagram\.com\/)?@?([A-Za-z0-9._]{1,30})\/?$/.exec(raw.trim());
-      if (m5) out.add(m5[1].toLowerCase());
+  var NAME = /^@?([A-Za-z0-9._]{1,30})\/?$/;
+  var PROFILE_LINK = /(?:^|[/.])instagram\.com\/(?:_u\/)?([A-Za-z0-9._]{1,30})(?=[/?#]|$)/i;
+  var NOT_A_PROFILE = /* @__PURE__ */ new Set(["p", "reel", "reels", "tv", "stories", "explore", "direct", "accounts", "share", "s"]);
+  function readAccounts(text2) {
+    const names = /* @__PURE__ */ new Set();
+    const unreadable2 = [];
+    for (const raw of text2.split(/[\s,;]+/)) {
+      if (!raw) continue;
+      const link = /instagram\.com/i.test(raw);
+      const name = (link ? PROFILE_LINK : NAME).exec(raw)?.[1].toLowerCase().replace(/\.+$/, "");
+      if (name && !(link && NOT_A_PROFILE.has(name))) names.add(name);
+      else unreadable2.push(raw);
     }
-    return [...out];
+    return { names: [...names], unreadable: unreadable2 };
   }
+  var parseAccounts = (text2) => readAccounts(text2).names;
+  var HAS_KIND = ["likes", "posts", "saved"];
+  var HAS_OWNER = ["comments", "likes", "saved", "following", "followers"];
   function createMatcher(f5, opts) {
     const range = computeRange(f5);
     const { regex } = compileRegex(f5.pattern);
@@ -3577,15 +4003,21 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     return (it) => {
       const owner = it.owner.toLowerCase();
       if (owner && keep.has(owner)) return "kept";
+      if (!owner && keep.size && HAS_OWNER.includes(it.category)) return "unverifiable";
       if (only.size && !only.has(owner)) return "account";
       if (!opts.serverDates && hasRange(range)) {
         if (it.timestamp === null) return "unverifiable";
         if (range.after !== null && it.timestamp <= range.after) return "range";
         if (range.before !== null && it.timestamp >= range.before) return "range";
       }
-      if (kinds.size && it.kind && it.kind !== "text" && !kinds.has(it.kind)) return "kind";
-      if (kinds.size && !it.kind && (it.category === "posts" || it.category === "saved" || it.category === "likes")) return "unverifiable";
-      if (it.category === "following" && f5.notFollowingBack && it.flags?.followsYou) return "followsBack";
+      if (kinds.size && HAS_KIND.includes(it.category)) {
+        if (!it.kind) return "unverifiable";
+        if (!kinds.has(it.kind)) return "kind";
+      }
+      if (it.category === "following" && f5.notFollowingBack) {
+        if (it.flags?.followsYou) return "followsBack";
+        if (opts.needFlags && it.flags?.followsYou === void 0) return "unverifiable";
+      }
       if ((it.category === "following" || it.category === "followers") && f5.skipVerified && it.flags?.verified) return "verified";
       const haystack = it.category === "following" || it.category === "followers" ? `${it.owner} ${it.text}` : it.text;
       if (content && !normalizeText(haystack).includes(content)) return "content";
@@ -3601,6 +4033,1242 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     };
   }
 
+  // src/core/engine.ts
+  var cutShort = (jobs) => jobs.some((j3) => j3.status === "stopped" || j3.status === "pending");
+  function createJob(target2, id2) {
+    return {
+      id: id2,
+      target: target2,
+      status: "pending",
+      done: 0,
+      failed: 0,
+      skipped: 0,
+      matched: 0,
+      scanned: 0,
+      reappeared: 0,
+      total: null
+    };
+  }
+  var jobProcessed = (j3) => j3.done + j3.failed + j3.skipped + j3.matched;
+  var startLimit = (j3, clockGap, oldestFirst = false) => j3.startedAt !== void 0 && (j3.resumed || j3.queued || oldestFirst || (j3.pass ?? 1) > 1) ? j3.startedAt + clockGap : null;
+  var sameId = (it) => it.category === "likes" && it.mediaId ? it.mediaId : it.key;
+  var AdaptiveDelay = class {
+    constructor(adaptive, max2 = 8) {
+      this.adaptive = adaptive;
+      this.max = max2;
+    }
+    adaptive;
+    max;
+    factor = 1;
+    streak = 0;
+    setAdaptive(on) {
+      this.adaptive = on;
+      if (!on) this.factor = 1;
+    }
+    onSuccess() {
+      if (!this.adaptive || this.factor <= 1) return;
+      if (++this.streak >= 10) {
+        this.factor = Math.max(1, this.factor * 0.8);
+        this.streak = 0;
+      }
+    }
+    onTrouble() {
+      this.streak = 0;
+      if (this.adaptive) this.factor = clamp(this.factor * 1.6, 1, this.max);
+    }
+  };
+  var MAX_LIST_FAILURES = 3;
+  var MAX_FORBIDDEN = 5;
+  var MAX_EMPTY = 20;
+  var COUNT_WITHIN = 2e4;
+  var hardened = (err2) => err2 instanceof IgApiError && err2.kind === "rate" ? new IgApiError("blocked", err2.status, err2.message, err2.body, err2.code) : err2;
+  var CleanEngine = class _CleanEngine {
+    constructor(drivers2, events = {}, deps = {}) {
+      this.drivers = drivers2;
+      this.events = events;
+      this.deps = deps;
+      this.sleep = deps.sleep ?? sleep;
+      this.now = deps.now ?? Date.now;
+    }
+    drivers;
+    events;
+    deps;
+    status = "idle";
+    jobs = [];
+    currentJob = null;
+    stats = _CleanEngine.emptyStats();
+    options;
+    controller = null;
+    pauseGate = null;
+    releasePause = null;
+    delay = new AdaptiveDelay(false);
+    recent = [];
+    activeSince = 0;
+    activeAccum = 0;
+    sinceCooldown = 0;
+    /** Actions done by drivers with their own pacing. */
+    paced = 0;
+    driver = null;
+    /** Actions of the job whose answer was unclear. They count as done until a listing settles the matter. */
+    unsure = /* @__PURE__ */ new Map();
+    /** Cleaned before an interruption, and still to be checked. */
+    earlier = /* @__PURE__ */ new Set();
+    forbidden = 0;
+    /** Lists that could not be read at the start. Read later, they would hold what was added since. */
+    unread = /* @__PURE__ */ new Map();
+    /** Jobs whose list was read at the start of this run: their setup is done. */
+    ahead = /* @__PURE__ */ new Set();
+    sleep;
+    now;
+    static emptyStats() {
+      return {
+        done: 0,
+        failed: 0,
+        skipped: 0,
+        matched: 0,
+        scanned: 0,
+        reappeared: 0,
+        rateLimits: 0,
+        rateLimitedMs: 0,
+        elapsedMs: 0,
+        delay: 0,
+        speedPerMin: 0,
+        etaMs: null,
+        total: null,
+        processed: 0,
+        cooldownUntil: null,
+        limitedUntil: null,
+        haltReason: null
+      };
+    }
+    get isActive() {
+      return this.status === "running" || this.status === "paused" || this.status === "stopping";
+    }
+    get dryRun() {
+      return this.options?.dryRun ?? false;
+    }
+    // ---- control ------------------------------------------------------------------------
+    pause() {
+      if (this.status !== "running") return;
+      this.status = "paused";
+      this.activeAccum += this.now() - this.activeSince;
+      this.openGate();
+      this.pauseGate = new Promise((resolve) => this.releasePause = resolve);
+      this.log("info", "log.paused");
+      this.emit();
+    }
+    resume() {
+      if (this.status !== "paused") return;
+      this.status = "running";
+      this.activeSince = this.now();
+      this.openGate();
+      this.log("info", "log.resumed");
+      this.emit();
+    }
+    stop() {
+      if (!this.isActive) return;
+      if (this.status === "paused") this.activeSince = this.now();
+      this.status = "stopping";
+      this.controller?.abort();
+      this.openGate();
+      this.emit();
+    }
+    openGate() {
+      this.releasePause?.();
+      this.pauseGate = this.releasePause = null;
+    }
+    /** Lets the UI change speed while a run is in progress. What Instagram's limits slowed down stays slow. */
+    updateSpeed(listDelay, actionDelay, adaptive) {
+      if (!this.options) return;
+      this.options.listDelay = listDelay;
+      this.options.actionDelay = actionDelay;
+      this.options.adaptive = adaptive;
+      this.delay.setAdaptive(adaptive);
+      this.emit();
+    }
+    // ---- main loop ------------------------------------------------------------------------
+    async run(jobs, options) {
+      if (this.isActive) throw new Error("Engine already running");
+      this.options = { ...options };
+      this.jobs = jobs;
+      this.stats = _CleanEngine.emptyStats();
+      this.recent = [];
+      this.activeAccum = 0;
+      this.sinceCooldown = 0;
+      this.paced = 0;
+      this.ahead.clear();
+      this.unread.clear();
+      this.activeSince = this.now();
+      this.delay = new AdaptiveDelay(options.adaptive);
+      this.controller = new AbortController();
+      this.openGate();
+      this.status = "running";
+      this.deps.bindApiHooks?.({
+        onRateLimit: (waitMs) => {
+          this.stats.rateLimits++;
+          this.stats.rateLimitedMs += waitMs;
+          this.stats.limitedUntil = this.now() + waitMs;
+          this.delay.onTrouble();
+          this.log("warn", "log.rateLimited", { seconds: Math.round(waitMs / 1e3) });
+          this.emit();
+        },
+        onRetry: (reason, attempt, waitMs) => this.log("warn", "log.retry", { reason, attempt, seconds: (waitMs / 1e3).toFixed(1) })
+      });
+      this.log("info", options.dryRun ? "log.previewStart" : "log.start", { jobs: jobs.length });
+      this.emit();
+      let halted = false;
+      const todo = jobs.filter((j3) => j3.status !== "done" && j3.status !== "skipped");
+      for (const [n3, job] of todo.entries()) {
+        job.startedAt ??= this.activeSince;
+        job.queued = n3 > 0;
+      }
+      try {
+        for (const job of todo) {
+          if (this.unread.has(job)) continue;
+          if (this.needsFollowers(job)) {
+            this.fail(job, new IgApiError("refused", 0, "The follows must be cleaned first"));
+            continue;
+          }
+          await this.waitWhilePaused();
+          this.currentJob = job;
+          this.unsure = /* @__PURE__ */ new Map();
+          this.earlier = new Set(job.toCheck?.map(([id2]) => id2));
+          this.forbidden = 0;
+          job.status = "running";
+          job.error = void 0;
+          this.log("info", "log.jobStart", { label: job.target.label, index: jobs.indexOf(job) + 1, count: jobs.length });
+          this.emit();
+          try {
+            try {
+              if (job === todo[0] && !options.dryRun && todo.length > 1) await this.readAhead(todo);
+              if (this.unread.has(job)) throw this.unread.get(job);
+              await this.runJob(job);
+              await this.driver?.finish?.(this.signal);
+            } catch (err2) {
+              await this.settleCount();
+              throw err2;
+            } finally {
+              this.takeReturned(job, null);
+              this.dropUnsure(job);
+            }
+            job.status = "done";
+            this.log("success", "log.jobDone", {
+              label: job.target.label,
+              done: job.done,
+              matched: job.matched,
+              failed: job.failed,
+              skipped: job.skipped
+            });
+          } catch (caught) {
+            const err2 = hardened(caught);
+            if (isAbortError(err2)) {
+              job.status = "stopped";
+              throw err2;
+            }
+            if (isFatal(err2)) {
+              job.status = "stopped";
+              job.error = err2.kind;
+              this.stats.haltReason = err2.kind;
+              halted = true;
+              this.log("error", `log.halt.${err2.kind}`, { error: err2.message });
+              throw err2;
+            }
+            this.fail(job, err2);
+          } finally {
+            if (job.status === "done") job.total = jobProcessed(job);
+            this.events.onCheckpoint?.();
+            this.emit();
+          }
+        }
+      } catch (err2) {
+        if (isAbortError(err2)) this.log("warn", "log.stopped");
+        else if (!halted) this.log("error", "log.unexpected", { error: err2.message });
+      } finally {
+        if (this.status !== "paused") this.activeAccum += this.now() - this.activeSince;
+        this.openGate();
+        this.status = "finished";
+        this.currentJob = null;
+        this.stats.cooldownUntil = this.stats.limitedUntil = null;
+        this.deps.bindApiHooks?.(void 0);
+        this.computeStats();
+        this.log("success", this.options.dryRun ? "log.previewFinished" : "log.finished", {
+          done: this.stats.done,
+          matched: this.stats.matched,
+          failed: this.stats.failed,
+          skipped: this.stats.skipped
+        });
+        this.events.onCheckpoint?.();
+        this.emit();
+      }
+    }
+    /**
+     * Your followers tell who follows you back. When the follows could not all be cleaned, removing the
+     * followers now would make everyone look like they don't, once the follows are taken up again.
+     */
+    needsFollowers(job) {
+      return job.target.category === "followers" && this.options.filter.notFollowingBack && !this.options.dryRun && this.jobs.some((j3) => j3.target.category === "following" && (j3.status === "failed" || j3.partial));
+    }
+    fail(job, err2) {
+      job.status = "failed";
+      job.error = err2 instanceof IgApiError ? `${err2.kind}: ${err2.message}` : err2.message;
+      this.log("error", err2 instanceof IgApiError && err2.kind === "drift" ? "log.jobDrift" : "log.jobFailed", {
+        label: job.target.label,
+        error: job.error
+      });
+    }
+    /** Stopped or not, what was just done must be counted right. "Stop" doesn't cut this short, but it can't last either. */
+    async settleCount() {
+      const driver = this.driver;
+      if (!driver?.finish) return;
+      const limit = new AbortController();
+      const timer = setTimeout(() => limit.abort(), COUNT_WITHIN);
+      await driver.finish(limit.signal).catch(() => {
+      });
+      clearTimeout(timer);
+    }
+    prepare(job, driver) {
+      return driver.prepare?.(job, this.signal, async () => {
+        await this.checkpoint();
+        await this.listWait(driver);
+        await this.checkpoint();
+      });
+    }
+    /**
+     * Follows and saved posts carry no date: their lists are read before anything else, or what
+     * you add while the other categories are being cleaned would go too. The first category is
+     * among them, and waits for the others when it is not: its turn no longer comes at once.
+     */
+    async readAhead(jobs) {
+      for (const job of jobs) {
+        if (job.target.items) continue;
+        await this.checkpoint();
+        const driver = this.driver = this.drivers(job);
+        if (driver.collectFirst !== true) continue;
+        jobs[0].queued = true;
+        try {
+          await this.prepare(job, driver);
+          job.target = { ...job.target, items: await this.collect(job, driver) };
+          job.cursor = "i:0";
+          this.ahead.add(job);
+          this.events.onCheckpoint?.();
+        } catch (err2) {
+          if (isAbortError(err2) || isFatal(hardened(err2))) throw err2;
+          job.total = null;
+          this.unread.set(job, err2);
+          if (job !== jobs[0]) this.fail(job, err2);
+        }
+      }
+    }
+    async runJob(job) {
+      this.driver = null;
+      await this.checkpoint();
+      const driver = this.driver = this.drivers(job);
+      const matcher = createMatcher(this.options.filter, { serverDates: job.target.items ? !!job.target.chosen : driver.serverDates });
+      if (!job.target.items || driver.prepareItems && !this.ahead.has(job)) await this.prepare(job, driver);
+      if (job.target.items) {
+        const items = job.target.items;
+        const doneKeys2 = job.target.verify && driver.rescan && !this.options.dryRun ? new Map(job.toCheck) : null;
+        if (doneKeys2) job.cleaned = doneKeys2;
+        await this.runItems(job, driver, items, matcher, true, doneKeys2);
+        if (doneKeys2?.size) {
+          await this.verifyItems(job, driver, matcher, doneKeys2);
+          job.cursor = `i:${items.length}`;
+        }
+        job.cleaned = job.toCheck = void 0;
+        return;
+      }
+      if (driver.collectFirst === true || driver.collectFirst === "clean" && !this.options.dryRun) {
+        const collected = await this.collect(job, driver);
+        job.target = { ...job.target, items: collected };
+        job.cursor = "i:0";
+        const cleaned = driver.rescan && !this.options.dryRun ? /* @__PURE__ */ new Map() : null;
+        await this.runItems(job, driver, collected, matcher, false, cleaned);
+        if (cleaned?.size) {
+          await this.verifyItems(job, driver, matcher, cleaned);
+          job.cursor = `i:${collected.length}`;
+        }
+        return;
+      }
+      const seen = /* @__PURE__ */ new Set();
+      const doneKeys = /* @__PURE__ */ new Map();
+      const { retries, passes } = this.passes(driver);
+      for (let pass = job.pass ?? 1; pass <= passes; pass++) {
+        job.pass = pass;
+        if (pass > 1) {
+          job.cursor = "";
+          this.log("info", "log.rescan", { label: job.target.label, pass });
+        }
+        const acted = await this.runListing(job, driver, matcher, seen, doneKeys, pass, false, pass > retries);
+        if (!acted) break;
+      }
+    }
+    /** Passes that clean, then one more that only looks: what was done last must be checked too. */
+    passes(driver) {
+      if (this.options.dryRun || !driver.rescan) return { retries: 1, passes: 1 };
+      const retries = Math.max(1, this.options.maxPasses);
+      return { retries, passes: retries + 1 };
+    }
+    /** Verification passes for a preview selection: only items already cleaned that came back are retried. */
+    async verifyItems(job, driver, matcher, doneKeys) {
+      const seen = /* @__PURE__ */ new Set();
+      const { retries, passes } = this.passes(driver);
+      for (let pass = 2; pass <= passes; pass++) {
+        job.pass = pass;
+        job.cursor = "";
+        this.log("info", "log.rescan", { label: job.target.label, pass });
+        const acted = await this.runListing(job, driver, matcher, seen, doneKeys, pass, true, pass > retries);
+        if (!acted) break;
+      }
+    }
+    /**
+     * Lists page by page and acts on matches as they come. With `onlyKnown`, only items of
+     * `doneKeys` (cleaned earlier, now back) are considered. In the `last` pass, what is still
+     * there is not tried again: nobody would check it, so it counts as failed.
+     */
+    async runListing(job, driver, matcher, seen, doneKeys, pass, onlyKnown, last) {
+      let cursor = job.cursor ?? "";
+      const read2 = /* @__PURE__ */ new Set([cursor]);
+      let acted = 0;
+      let batch = [];
+      let listFailures = 0;
+      const doubtful = this.unsure;
+      this.unsure = /* @__PURE__ */ new Map();
+      const back = /* @__PURE__ */ new Set();
+      const send = async () => {
+        const items = batch;
+        batch = [];
+        await this.flush(job, driver, items, doneKeys, (n3) => items.slice(0, n3).forEach((it) => back.delete(sameId(it))));
+        acted += items.length;
+      };
+      try {
+        for (; ; ) {
+          await this.checkpoint();
+          let page;
+          try {
+            page = await driver.list(job, cursor, this.signal);
+            listFailures = 0;
+          } catch (err2) {
+            if (!(err2 instanceof IgApiError) || endsJob(err2) || ++listFailures >= MAX_LIST_FAILURES) throw err2;
+            this.log("warn", "log.listRetry", { error: err2.message, attempt: listFailures });
+            this.delay.onTrouble();
+            await this.wait(this.options.listDelay * 3 * listFailures);
+            continue;
+          }
+          if (page.total != null && pass === 1) job.total = Math.max(page.total, jobProcessed(job));
+          if (pass > 1) {
+            for (const it of page.items) {
+              const id2 = sameId(it);
+              const key = doneKeys.get(id2);
+              if (key === void 0 || back.has(id2)) continue;
+              back.add(id2);
+              doubtful.delete(id2);
+              this.takeBack(job, key, this.earlier.delete(id2));
+            }
+          }
+          const met = /* @__PURE__ */ new Set();
+          for (const it of page.items) {
+            const id2 = sameId(it);
+            if (met.has(id2)) continue;
+            met.add(id2);
+            if (back.has(id2)) {
+              if (last) {
+                seen.add(id2);
+                back.delete(id2);
+                doneKeys.delete(id2);
+                this.count(job, "failed");
+                this.log("error", "log.stillThere", { what: it.text.slice(0, 60) || it.owner || it.key });
+                continue;
+              }
+              job.reappeared++;
+              this.stats.reappeared++;
+              this.log("warn", "log.reappeared", { label: job.target.label });
+            } else if (seen.has(id2) || pass > 1 && onlyKnown) {
+              continue;
+            }
+            if (!seen.has(id2)) {
+              seen.add(id2);
+              job.scanned++;
+              this.stats.scanned++;
+            }
+            const reason = matcher(it);
+            if (reason) {
+              back.delete(id2);
+              doneKeys.delete(id2);
+              this.count(job, "skipped");
+              continue;
+            }
+            if (this.options.dryRun) {
+              this.count(job, "matched");
+              this.record(it, job, "matched");
+              continue;
+            }
+            batch.push(it);
+            if (batch.length >= driver.batchSize) await send();
+          }
+          if (batch.length) await send();
+          if (job.total !== null && jobProcessed(job) > job.total) job.total = jobProcessed(job);
+          this.emit();
+          if (page.cursor === null || read2.has(page.cursor)) break;
+          cursor = page.cursor;
+          read2.add(cursor);
+          job.cursor = cursor;
+          this.events.onCheckpoint?.();
+          await this.listWait(driver);
+        }
+      } catch (err2) {
+        for (let n3 = back.size; n3 > 0; n3--) this.count(job, "failed");
+        for (const [id2, key] of doubtful) this.unsure.set(id2, key);
+        throw err2;
+      }
+      return acted;
+    }
+    /** Lists every page before acting (follow lists, saved posts). */
+    async collect(job, driver) {
+      const out = [];
+      const seen = /* @__PURE__ */ new Set();
+      let cursor = "";
+      const read2 = /* @__PURE__ */ new Set([cursor]);
+      let failures = 0;
+      let empty = 0;
+      for (; ; ) {
+        await this.checkpoint();
+        let page;
+        try {
+          page = await driver.list(job, cursor, this.signal);
+          failures = 0;
+        } catch (err2) {
+          if (!(err2 instanceof IgApiError) || endsJob(err2) || ++failures >= MAX_LIST_FAILURES) throw err2;
+          this.log("warn", "log.listRetry", { error: err2.message, attempt: failures });
+          await this.wait(this.options.listDelay * 3 * failures);
+          continue;
+        }
+        for (const it of page.items) {
+          if (seen.has(it.key)) continue;
+          seen.add(it.key);
+          out.push(it);
+        }
+        this.log("debug", "log.collecting", { label: job.target.label, n: out.length });
+        job.total = page.total ?? out.length;
+        this.emit();
+        empty = page.items.length ? 0 : empty + 1;
+        if (page.cursor === null || read2.has(page.cursor)) break;
+        if (empty > MAX_EMPTY && driver.collectFirst === true) {
+          job.partial = true;
+          this.log("warn", "log.listCut", { label: job.target.label, n: out.length });
+          break;
+        }
+        cursor = page.cursor;
+        read2.add(cursor);
+        await this.listWait(driver);
+      }
+      job.total = out.length;
+      return out;
+    }
+    /** Known item lists: preview selection, data package, collected lists. */
+    async runItems(job, driver, items, matcher, explicit, doneKeys = null) {
+      job.total = items.length;
+      this.emit();
+      const start = Number(/^i:(\d+)$/.exec(job.cursor ?? "")?.[1] ?? 0);
+      let batch = [];
+      let places = [];
+      for (let i5 = start; i5 < items.length; i5++) {
+        await this.checkpoint();
+        const it = items[i5];
+        job.scanned++;
+        this.stats.scanned++;
+        const reason = matcher(it);
+        if (reason) this.count(job, "skipped");
+        else if (this.options.dryRun) {
+          this.count(job, "matched");
+          this.record(it, job, "matched");
+        } else {
+          batch.push(it);
+          places.push(i5);
+        }
+        if (batch.length >= driver.batchSize || i5 === items.length - 1 && batch.length) {
+          const at = places;
+          await this.flush(job, driver, batch, doneKeys, (n3) => job.cursor = `i:${at[n3] ?? i5 + 1}`);
+          batch = [];
+          places = [];
+        }
+        if (!batch.length) job.cursor = `i:${i5 + 1}`;
+        if (i5 % 25 === 24) this.events.onCheckpoint?.();
+      }
+      if (explicit) this.emit();
+    }
+    // ---- acting ----------------------------------------------------------------------------
+    /** `counted` is told how many items of the batch are over, before the delay that follows. */
+    async flush(job, driver, items, doneKeys, counted) {
+      await this.checkpoint();
+      const started = this.now();
+      let outcomes = [];
+      for (let attempt = 1; ; attempt++) {
+        try {
+          outcomes = await driver.act(job, items, this.signal);
+          break;
+        } catch (err2) {
+          if (isAbortError(err2) || endsJob(err2)) throw err2;
+          if (items.length > driver.batchSize) {
+            for (const [k4, it] of items.entries()) await this.flush(job, driver, [it], doneKeys, () => counted?.(k4 + 1));
+            return;
+          }
+          this.delay.onTrouble();
+          if (attempt >= this.options.maxAttempts) {
+            this.log("error", "log.actionFailed", { error: err2.message, n: items.length });
+            outcomes = items.map(() => "failed");
+            break;
+          }
+          await this.wait(this.options.actionDelay * driver.pace * attempt * this.delay.factor);
+          await this.checkpoint();
+        }
+      }
+      items.forEach((it, i5) => {
+        const outcome = outcomes[i5] ?? "failed";
+        const id2 = sameId(it);
+        if (outcome === "uncertain") this.unsure.set(id2, it.key);
+        if (outcome !== "done" && outcome !== "uncertain") doneKeys?.delete(id2);
+        switch (outcome) {
+          case "done":
+          case "uncertain":
+            this.count(job, "done");
+            doneKeys?.set(id2, it.key);
+            this.record(it, job, "done");
+            this.delay.onSuccess();
+            break;
+          case "gone":
+            this.count(job, "skipped");
+            break;
+          case "forbidden":
+            this.count(job, "failed");
+            this.log("warn", "log.forbidden", { what: it.owner || it.key });
+            break;
+          default:
+            this.count(job, "failed");
+            this.log("error", "log.itemFailed", { what: it.owner || it.key });
+        }
+      });
+      counted?.(items.length);
+      this.takeReturned(job, doneKeys);
+      this.events.onCheckpoint?.();
+      this.forbidden = outcomes.every((o5) => o5 === "forbidden") ? this.forbidden + 1 : 0;
+      if (this.forbidden >= MAX_FORBIDDEN) throw new IgApiError("forbidden", 403, "Too many refusals in a row");
+      if (driver.pacing) return this.keepRhythm(driver.pacing, items.length, Math.max(started, driver.actedAt ?? 0));
+      this.sinceCooldown += items.length;
+      await this.wait(this.options.actionDelay * driver.pace * this.delay.factor);
+      await this.maybeCooldown();
+    }
+    /** Drivers with their own pacing: the time an action took counts, and breaks are short but regular. */
+    async keepRhythm(pacing, acted, started) {
+      const before = this.paced;
+      this.paced += acted;
+      const due = this.options.cooldownEvery > 0 && pacing.breaks.find((b3) => Math.floor(this.paced / b3.every) > Math.floor(before / b3.every));
+      if (due) return this.takeBreak(due.ms, due.every);
+      const spread = 1 + (Math.random() * 2 - 1) * pacing.jitter;
+      const target2 = Math.max(pacing.floor, pacing.interval(this.options.actionDelay) * spread) * this.delay.factor;
+      await this.wait(Math.max(0, target2 - (this.now() - started)));
+    }
+    async maybeCooldown() {
+      const every = this.options.cooldownEvery;
+      if (!every || this.sinceCooldown < every || this.options.dryRun) return;
+      this.sinceCooldown = 0;
+      await this.takeBreak(this.options.cooldownMs, every);
+    }
+    async takeBreak(ms, every) {
+      this.stats.cooldownUntil = this.now() + ms;
+      this.log("info", "log.cooldown", { time: formatDuration(ms), n: every });
+      this.emit();
+      try {
+        await this.wait(ms);
+      } finally {
+        this.stats.cooldownUntil = null;
+        this.emit();
+      }
+    }
+    /** Counted as done, but it is still there. `earlier`: counted by the run before an interruption, not by this one. */
+    takeBack(job, key, earlier = false) {
+      if (!earlier) {
+        job.done--;
+        this.stats.done--;
+      }
+      this.events.onReturned?.(key, job);
+    }
+    /**
+     * The job ended before a listing could settle the unclear answers: nothing proves these are gone.
+     * The archive keeps them, as it may be their only copy.
+     */
+    dropUnsure(job) {
+      if (!this.unsure.size) return;
+      this.log("warn", "log.unconfirmed", { label: job.target.label, n: this.unsure.size });
+      job.done -= this.unsure.size;
+      this.stats.done -= this.unsure.size;
+      for (let n3 = this.unsure.size; n3 > 0; n3--) this.count(job, "failed");
+      this.unsure = /* @__PURE__ */ new Map();
+    }
+    /** Items the driver first believed done, then saw come back. */
+    takeReturned(job, doneKeys) {
+      for (const key of this.driver?.returned?.() ?? []) {
+        doneKeys?.delete(key);
+        this.takeBack(job, key);
+        this.count(job, "failed");
+      }
+    }
+    count(job, field) {
+      job[field]++;
+      this.stats[field]++;
+      this.tick();
+    }
+    record(it, job, status) {
+      this.events.onRecord?.({
+        key: it.key,
+        category: it.category,
+        where: job.target.label,
+        owner: it.owner,
+        text: it.text,
+        timestamp: it.timestamp !== null ? new Date(it.timestamp).toISOString() : "",
+        url: it.url,
+        thumb: it.thumb,
+        kind: it.kind,
+        mediaId: it.mediaId,
+        userId: it.userId,
+        threadId: it.threadId,
+        status
+      });
+    }
+    // ---- plumbing ---------------------------------------------------------------------------
+    get signal() {
+      return this.controller?.signal;
+    }
+    /** Between two steps: waits while paused, and throws if the run was stopped or must not go on. */
+    async checkpoint() {
+      await this.waitWhilePaused();
+      this.deps.guard?.();
+    }
+    /** Delay between two pages. Sources with a pace of their own still leave half a second. */
+    listWait(driver) {
+      const { listDelay } = this.options;
+      const ms = driver.listPace === void 0 ? listDelay : Math.max(500, listDelay * driver.listPace);
+      return this.wait(ms * this.delay.factor);
+    }
+    async waitWhilePaused() {
+      const signal = this.signal;
+      if (signal?.aborted) throw new AbortedError();
+      while (this.pauseGate) {
+        await this.pauseGate;
+        if (signal?.aborted) throw new AbortedError();
+      }
+    }
+    wait(ms) {
+      return this.sleep(Math.round(ms), this.signal);
+    }
+    tick() {
+      const now = this.now();
+      this.recent.push(now);
+      while (this.recent.length > 2 && now - this.recent[0] > 12e4) this.recent.shift();
+      if (this.recent.length > 200) this.recent.shift();
+      this.emit();
+    }
+    computeStats() {
+      const s5 = this.stats;
+      s5.processed = s5.done + s5.failed + s5.skipped + s5.matched;
+      if (s5.limitedUntil !== null && this.now() >= s5.limitedUntil) s5.limitedUntil = null;
+      s5.elapsedMs = this.activeAccum + (this.status === "running" ? this.now() - this.activeSince : 0);
+      const base = this.options?.actionDelay ?? 0;
+      s5.delay = Math.round((this.driver?.pacing?.interval(base) ?? base) * this.delay.factor);
+      const r4 = this.recent;
+      const span = r4.length >= 2 ? r4[r4.length - 1] - r4[0] : 0;
+      s5.speedPerMin = span > 0 ? Math.round((r4.length - 1) / span * 6e4) : 0;
+      const known = this.jobs.filter((j3) => j3.total !== null);
+      s5.total = known.length === this.jobs.length && known.length ? known.reduce((sum, j3) => sum + (j3.total ?? 0), 0) : null;
+      const remaining2 = s5.total !== null ? Math.max(0, s5.total - s5.processed) : null;
+      s5.etaMs = remaining2 !== null && s5.speedPerMin > 0 ? remaining2 / s5.speedPerMin * 6e4 : null;
+    }
+    emit() {
+      this.computeStats();
+      this.events.onUpdate?.();
+    }
+    log(level, key, params) {
+      this.events.onLog?.(level, key, params);
+    }
+  };
+
+  // src/core/dms.ts
+  var flag = (name) => `__relay_internal__pv__${name}relayprovider`;
+  var PAGE_COUNT = { [flag("IGDInitialMessagePageCount")]: 20 };
+  var REPLY_GROUPING = { [flag("IGDStoryReplyGroupingEnabled")]: false };
+  var THEMES = { [flag("IGDEnableOffMsysChatThemesQE")]: false };
+  var DETAIL_FLAGS = {
+    ...PAGE_COUNT,
+    ...REPLY_GROUPING,
+    ...THEMES,
+    [flag("IGDHideSeenWhenReadReceiptsOffGK")]: false,
+    [flag("IGDSafetyNoticesWebEnabled")]: false
+  };
+  var DM_OPERATIONS = {
+    detail: {
+      name: "IGDThreadDetailQuery",
+      root: "get_slide_thread_nullable",
+      documents: [
+        { docId: "29251507271144508", flags: DETAIL_FLAGS },
+        { docId: "29293392310330710", flags: DETAIL_FLAGS },
+        { docId: "37117700834487428", flags: { ...PAGE_COUNT, ...THEMES, [flag("PolarisAIGMAccountLabelEnabled")]: false } }
+      ]
+    },
+    list: {
+      name: "IGDMessageListOffMsysQuery",
+      root: "fetch__SlideThread",
+      documents: [
+        { docId: "40498074069838002", flags: { ...PAGE_COUNT, ...REPLY_GROUPING } },
+        { docId: "40483612347953686", flags: { ...PAGE_COUNT, ...REPLY_GROUPING } },
+        { docId: "27502152406082940", flags: PAGE_COUNT }
+      ]
+    },
+    unsend: {
+      name: "IGDMessageUnsendDialogOffMsysMutation",
+      root: "direct_unsend_message",
+      mutation: true,
+      documents: [{ docId: "26948700068153789", flags: {} }]
+    }
+  };
+  var id = (v4) => {
+    const text2 = typeof v4 === "string" ? v4.trim() : typeof v4 === "number" && Number.isSafeInteger(v4) ? String(v4) : "";
+    return text2 && text2 !== "0" ? text2 : null;
+  };
+  var text = (v4) => typeof v4 === "string" ? v4.trim() : "";
+  var UNSEND_CAPABILITY = 16n;
+  function unsendAllowed(raw) {
+    if (/TEEN_INTERACTION/.test(String(raw?.reachability_status ?? ""))) return false;
+    const bits2 = raw?.ig_thread_capabilities?.capabilities_0;
+    if (bits2 === void 0 || bits2 === null || bits2 === "") return null;
+    try {
+      return (BigInt(bits2) & UNSEND_CAPABILITY) !== 0n;
+    } catch {
+      return null;
+    }
+  }
+  function parseThread(raw, key, meId) {
+    const drift = (why) => new IgApiError("drift", 200, `Conversation: ${why}`);
+    if (!raw || typeof raw !== "object") throw drift("empty answer");
+    const viewerId = id(raw.viewer?.id) ?? id(raw.viewer_id);
+    if (viewerId !== meId) throw drift("seen by another account");
+    const fbid = id(raw.thread_fbid);
+    if (!fbid || !/^\d+$/.test(fbid)) throw drift("no id");
+    if (id(raw.thread_key) !== key && fbid !== key) throw drift("not the one asked for");
+    const viewerFbid = id(raw.viewer?.interop_messaging_user_fbid);
+    const users = Array.isArray(raw.users) ? raw.users.filter(Boolean) : [];
+    const others = users.filter((u4) => id(u4.id) !== meId);
+    if (viewerFbid && others.some((u4) => id(u4.interop_messaging_user_fbid) === viewerFbid)) throw drift("ambiguous members");
+    const longId = id(raw.thread_id);
+    const names = others.map((u4) => text(u4.username) || text(u4.full_name)).filter(Boolean);
+    const isGroup = raw.is_group === true || others.length > 1;
+    return {
+      key,
+      fbid,
+      longId: longId && /^\d{30,}$/.test(longId) && longId !== key && longId !== fbid ? longId : null,
+      viewerId: meId,
+      viewerFbid,
+      viewer: {
+        username: text(raw.viewer?.username) || void 0,
+        full_name: text(raw.viewer?.full_name) || void 0,
+        profile_pic_url: text(raw.viewer?.profile_pic_url) || void 0
+      },
+      title: isGroup && text(raw.thread_title) || names.slice(0, 4).join(", ") || text(raw.thread_title),
+      partner: isGroup ? "" : text(others[0]?.username),
+      isGroup,
+      canUnsend: unsendAllowed(raw)
+    };
+  }
+  function parseConnection(raw) {
+    if (!raw || !Array.isArray(raw.edges)) throw new IgApiError("fail", 200, "Messages missing from the answer");
+    const info = raw.page_info ?? {};
+    const more = info.has_next_page !== false;
+    const next = more ? text(info.end_cursor) || null : null;
+    const nodes = raw.edges.map((e4) => e4?.node).filter(Boolean);
+    return { nodes, next, broken: more && !next, lost: raw.edges.length - nodes.length };
+  }
+  function authorship(node, thread) {
+    const fbid = id(node?.sender_fbid);
+    const igid = id(node?.sender?.igid);
+    const byFbid = fbid && thread.viewerFbid ? fbid === thread.viewerFbid : null;
+    const byIgid = igid ? igid === thread.viewerId : null;
+    if (byFbid === null && byIgid === null) return "unclear";
+    if (byFbid !== null && byIgid !== null && byFbid !== byIgid) return "unclear";
+    return byFbid ?? byIgid ? "mine" : "other";
+  }
+  var isNotice = (node) => node?.content?.__typename === "SlideMessageAdminText" || /_XMAT$/.test(String(node?.content_type ?? ""));
+  var isFleeting = (node) => !!(id(node.expiration_timestamp_ms) || id(node.view_expiration_timestamp_ms)) || /Raven/.test(String(node.content?.__typename ?? ""));
+  function kindOf(node) {
+    const type = `${node.content?.__typename ?? ""} ${node.content_type ?? ""}`;
+    const target2 = text(node.content?.xma?.target_url);
+    if (/SlideMessageText\b/.test(type)) return /^https?:\/\/\S+$/.test(text(node.text_body)) ? "link" : "text";
+    if (/Audio/i.test(type)) return "voice";
+    if (/Video(s)?Content|\bVIDEOS?\b/.test(type)) return "video";
+    if (/ImageContent|\bIMAGES?\b/.test(type)) return "photo";
+    if (/MultiMedia/i.test(type)) return "carousel";
+    if (/\/reel\//.test(target2)) return "reel";
+    if (/Sticker|AnimatedMedia/i.test(type)) return "media";
+    return target2 ? "link" : "other";
+  }
+  function bodyOf(node) {
+    const own = text(node.text_body) || text(node.content?.text_body) || text(node.content?.xma_text_body);
+    const xma = node.content?.xma;
+    if (!xma) return own.slice(0, 1e3);
+    const from = text(xma.header_title_text);
+    const shared = [from, text(xma.title_text), text(xma.caption_body_text)].filter((x5, i5, all) => x5 && all.indexOf(x5) === i5).join(" — ");
+    return [own, shared || text(xma.target_url)].filter(Boolean).join("\n").slice(0, 1e3);
+  }
+  function thumbOf(node) {
+    const c4 = node.content ?? {};
+    const url = text(c4.xma?.preview_image?.url) || text(c4.xma?.xmaPreviewImage?.url) || text(c4.attachments?.[0]?.preview_cdn_url) || text(c4.videos?.[0]?.preview_cdn_url);
+    return /^https:\/\//.test(url) ? url : null;
+  }
+  function readMessages(nodes, thread) {
+    const counts = { read: 0, mine: 0, hidden: 0, unclear: 0 };
+    const items = [];
+    let oldest = null;
+    for (const node of nodes) {
+      const time = Number(node.timestamp_ms);
+      const dated = Number.isFinite(time) && time > 0;
+      if (dated) oldest = oldest === null ? time : Math.min(oldest, time);
+      const home = id(node.thread_fbid);
+      if (home && home !== thread.fbid) continue;
+      if (isNotice(node) || node.tombstone_reason) continue;
+      counts.read++;
+      const who = authorship(node, thread);
+      if (who === "other") continue;
+      const key = id(node.message_id) ?? (text(node.id).startsWith("mid.") ? text(node.id) : null);
+      if (who === "unclear" || !key || !node.content) {
+        counts.unclear++;
+        continue;
+      }
+      const kind = kindOf(node);
+      const body = bodyOf(node);
+      if (isFleeting(node) || kind === "text" && !body) {
+        counts.hidden++;
+        continue;
+      }
+      counts.mine++;
+      items.push({
+        key,
+        category: "dms",
+        threadId: thread.key,
+        text: body,
+        owner: thread.partner,
+        timestamp: dated ? time : null,
+        url: `https://www.instagram.com/direct/t/${thread.key}/`,
+        thumb: thumbOf(node),
+        kind
+      });
+    }
+    return { items, counts, oldest };
+  }
+  var sentBefore = (items, limit) => items.filter((it) => limit === null || it.timestamp === null || it.timestamp <= limit);
+  var PAGE_KEY = "dm-";
+  var DM_PACING = {
+    interval: (delay) => Math.max(800, delay <= 3500 ? delay / 3 + 333 : delay - 2e3),
+    jitter: 0.25,
+    floor: 800,
+    breaks: [{ every: 250, ms: 18e4 }, { every: 50, ms: 3e4 }]
+  };
+  var LIMIT_PAUSE = 15 * 6e4;
+  var LIMIT_WINDOW = 50;
+  var MANY = 600;
+  var SEARCH_PAUSE = 600;
+  var SEARCH_PAGES = 25;
+  var CODE_UNAVAILABLE = 1357031;
+  var proofs = /* @__PURE__ */ new Map();
+  function createDmDriver(ctx) {
+    const sleep2 = ctx.sleep ?? sleep;
+    const now = ctx.now ?? Date.now;
+    let thread = null;
+    let head = null;
+    let page = null;
+    let counts = { read: 0, mine: 0, hidden: 0, unclear: 0 };
+    let cursors = /* @__PURE__ */ new Set();
+    let incomplete = false;
+    let oldestDone = null;
+    let newestDone = null;
+    let openFailures = 0;
+    let unsent = 0;
+    let refusals = 0;
+    let lastCode;
+    let limits = 0;
+    let sinceLimit = 0;
+    const proven = (t5) => {
+      const space = `${t5.viewerId}:${t5.key}`;
+      let map = proofs.get(space);
+      if (!map) proofs.set(space, map = /* @__PURE__ */ new Map());
+      return map;
+    };
+    const keyOf = (job) => {
+      if (!job.target.threadId) throw new IgApiError("refused", 0, "No conversation selected");
+      return job.target.threadId;
+    };
+    function account() {
+      const me = ctx.meId();
+      if (!me) throw new IgApiError("login", 401, "No logged-in account");
+      const expected = [ctx.pageAccount?.(), thread?.viewerId];
+      if (expected.some((x5) => x5 && x5 !== me)) throw new IgApiError("account", 401, "Another account is logged in: reload the page");
+      return me;
+    }
+    async function open(job, signal, waits = signal) {
+      const me = account();
+      const key = keyOf(job);
+      const answer = await ctx.api.graphql(DM_OPERATIONS.detail, { min_uq_seq_id: null, thread_fbid: key }, signal, waits);
+      const raw = answer?.as_ig_direct_thread ?? null;
+      const opened = parseThread(raw, key, me);
+      const firstTime = !thread;
+      thread = opened;
+      head = parseConnection(raw.slide_messages);
+      if (firstTime) {
+        ctx.onThread?.(job, opened);
+        if (opened.canUnsend === false) ctx.log("warn", "log.dmNoUnsend");
+      }
+      return opened;
+    }
+    async function ensureOpen(job, signal) {
+      if (thread) return thread;
+      try {
+        const opened = await open(job, signal);
+        openFailures = 0;
+        return opened;
+      } catch (err2) {
+        if (err2 instanceof IgApiError && !endsJob(err2) && ++openFailures >= 3) {
+          throw new IgApiError("refused", err2.status, `The conversation can't be opened: ${err2.message}`, void 0, err2.code);
+        }
+        throw err2;
+      }
+    }
+    async function readPage(t5, after, signal, waits = signal) {
+      const answer = await ctx.api.graphql(DM_OPERATIONS.list, {
+        after,
+        before: null,
+        first: 20,
+        last: null,
+        newer_than_message_id: null,
+        older_than_message_id: null,
+        id: t5.fbid
+      }, signal, waits);
+      return parseConnection(answer?.as_ig_direct_thread?.slide_messages);
+    }
+    async function nearNewestDone(t5, after, signal) {
+      try {
+        const found = await readPage(t5, after, signal);
+        return found.nodes.length ? found : null;
+      } catch (err2) {
+        if (isAbortError(err2) || isFatal(err2)) throw err2;
+        return null;
+      }
+    }
+    async function stillThere(job, key, signal) {
+      const t5 = thread;
+      const proof = proven(t5).get(key);
+      let after = proof.after;
+      let restarted = !after;
+      let lost = false;
+      const seen = /* @__PURE__ */ new Set();
+      try {
+        for (let pages = 0; pages < SEARCH_PAGES; pages++) {
+          if (pages) await sleep2(SEARCH_PAUSE, signal);
+          const look = pages ? signal : new AbortController().signal;
+          await ctx.gate?.().catch((err2) => {
+            if (pages || !isAbortError(err2)) throw err2;
+          });
+          account();
+          let current;
+          if (after) current = await readPage(t5, after, look, signal);
+          else {
+            await open(job, look, signal);
+            current = head;
+          }
+          if (current.nodes.some((n3) => (id(n3.message_id) ?? text(n3.id)) === key && !n3.tombstone_reason)) return true;
+          if (current.lost) lost = true;
+          if (!current.nodes.length && !restarted) {
+            restarted = true;
+            after = "";
+            continue;
+          }
+          restarted = true;
+          const { oldest } = readMessages(current.nodes, t5);
+          if (proof.time !== null && oldest !== null && oldest < proof.time) return lost ? null : false;
+          if (!current.next) return current.broken || lost ? null : false;
+          if (seen.has(current.next)) return null;
+          seen.add(current.next);
+          after = current.next;
+        }
+        return null;
+      } catch (err2) {
+        if (isAbortError(err2) || isFatal(err2)) throw err2;
+        return null;
+      }
+    }
+    async function unsendOne(job, it, signal) {
+      const t5 = thread;
+      let code;
+      let reason = "";
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        throwIfAborted(signal);
+        await ctx.gate?.();
+        const early = DM_PACING.floor - (now() - (driver.actedAt ?? -Infinity));
+        if (early > 0) await sleep2(early, signal);
+        account();
+        driver.actedAt = now();
+        reason = "no confirmation";
+        code = void 0;
+        try {
+          const ok = await ctx.api.graphql(DM_OPERATIONS.unsend, { message_id: it.key, send_data: { thread_id: t5.longId } });
+          if (ok === true) return "done";
+        } catch (err2) {
+          if (!(err2 instanceof IgApiError)) throw err2;
+          if (err2.kind === "rate") {
+            if (limits > 0 && sinceLimit < LIMIT_WINDOW) {
+              throw new IgApiError("blocked", err2.status, `${err2.message}, again after a pause`, void 0, err2.code);
+            }
+            limits++;
+            sinceLimit = 0;
+            await ctx.api.limitPause(err2.retryAfterMs ?? LIMIT_PAUSE, "unsend", signal);
+            attempt = 0;
+            continue;
+          }
+          if (isFatal(err2) || err2.kind === "drift") throw err2;
+          code = err2.code;
+          reason = err2.message;
+        }
+        const there = await stillThere(job, it.key, signal);
+        if (there === false) return "done";
+        if (there === null) break;
+        if (attempt === 1) await sleep2(2e3, signal);
+      }
+      lastCode = code;
+      ctx.log("warn", "log.dmRefused", { reason: code ? `${reason} (${code})` : reason });
+      return "failed";
+    }
+    function track(outcome, it) {
+      if (outcome !== "done") {
+        refusals++;
+        return;
+      }
+      unsent++;
+      sinceLimit++;
+      refusals = 0;
+      if (it.timestamp !== null) {
+        oldestDone = oldestDone === null ? it.timestamp : Math.min(oldestDone, it.timestamp);
+        if (!newestDone || it.timestamp > newestDone.time) newestDone = proven(thread).get(it.key) ?? null;
+      }
+      if (unsent === MANY) ctx.log("warn", "log.dmMany", { n: MANY });
+    }
+    function checkRefusals() {
+      const limit = unsent === 0 || lastCode === CODE_UNAVAILABLE ? 3 : 5;
+      if (refusals < limit) return;
+      ctx.log("error", "log.dmStopped", { n: refusals });
+      throw new IgApiError("refused", 0, `${refusals} refusals in a row`);
+    }
+    const driver = {
+      batchSize: 1,
+      pace: 1,
+      serverDates: false,
+      pacing: DM_PACING,
+      listPace: 0.3,
+      collectFirst: "clean",
+      rescan: true,
+      async prepare(job, signal) {
+        if (page) return;
+        try {
+          await open(job, signal);
+        } catch (err2) {
+          if (!(err2 instanceof IgApiError) || err2.kind !== "drift" && err2.kind !== "fail") throw err2;
+          page = openPage(job);
+          if (!page) throw err2;
+          ctx.log("warn", "log.dmPageMode", { reason: err2.message });
+          usePage(job, page);
+        }
+      },
+      async list(job, cursor, signal) {
+        account();
+        if (page) return page.list(job, cursor, signal);
+        const verifying = (job.pass ?? 1) > 1;
+        let from = cursor;
+        let raw;
+        if (cursor === "") {
+          counts = { read: 0, mine: 0, hidden: 0, unclear: 0 };
+          cursors = /* @__PURE__ */ new Set();
+          incomplete = false;
+          if (!head || !thread || verifying) await open(job, signal);
+          raw = head;
+          head = null;
+          const shortcut = verifying && newestDone?.after ? await nearNewestDone(thread, newestDone.after, signal) : null;
+          if (shortcut) {
+            raw = shortcut;
+            from = newestDone.after;
+          }
+        } else raw = await readPage(await ensureOpen(job, signal), cursor, signal);
+        const t5 = thread;
+        const { items, counts: found, oldest } = readMessages(raw.nodes, t5);
+        const known = proven(t5);
+        for (const it of items) known.set(it.key, { after: from, time: it.timestamp });
+        for (const k4 of ["read", "mine", "hidden", "unclear"]) counts[k4] += found[k4];
+        counts.read += raw.lost;
+        counts.unclear += raw.lost;
+        if (raw.lost) incomplete = true;
+        const looped = raw.next !== null && cursors.has(raw.next);
+        if (raw.next) cursors.add(raw.next);
+        const broken = raw.broken || looped;
+        let next = looped ? null : raw.next;
+        const { after } = computeRange(ctx.filter());
+        if (next && oldest !== null && after !== null && oldest <= after) next = null;
+        if (next && oldest !== null && verifying && oldestDone !== null && oldest < oldestDone) next = null;
+        if (!verifying) {
+          ctx.onListing?.(job, { ...counts, complete: !next && !broken && !incomplete, source: "api" });
+          if (!next && (broken || incomplete)) ctx.log("warn", "log.dmIncomplete", { n: counts.read });
+          if (!next) ctx.log("info", "log.dmRead", { read: counts.read, mine: counts.mine, hidden: counts.hidden, unclear: counts.unclear });
+        }
+        return { items: verifying ? items : sentBefore(items, startLimit(job, ctx.api.clockGap)), cursor: next };
+      },
+      async act(job, items, signal) {
+        account();
+        if (!page && items.some((it) => it.key.startsWith(PAGE_KEY))) {
+          page = openPage(job);
+          if (!page) throw new IgApiError("refused", 0, "The conversation is no longer open");
+          usePage(job, page);
+        }
+        if (page) return page.act(job, items, signal);
+        const t5 = await ensureOpen(job, signal);
+        if (!t5.longId) throw new IgApiError("drift", 200, "Conversation: no long id, unsending is impossible");
+        const out = [];
+        for (const it of items) {
+          const mine = it.threadId === t5.key && proven(t5).has(it.key);
+          if (!mine) {
+            ctx.log("warn", "log.dmNotProven");
+            out.push("failed");
+            continue;
+          }
+          checkRefusals();
+          const outcome = await unsendOne(job, it, signal);
+          track(outcome, it);
+          out.push(outcome);
+        }
+        return out;
+      },
+      returned: () => page?.returned?.() ?? [],
+      finish: async (signal) => void await page?.finish?.(signal)
+    };
+    const openPage = (job) => ctx.pageDriver?.(job, {
+      log: ctx.log,
+      gate: ctx.gate,
+      onListing: (listing) => ctx.onListing?.(job, listing),
+      since: () => computeRange(ctx.filter()).after,
+      clockGap: () => ctx.api.clockGap
+    }) ?? null;
+    function usePage(job, p5) {
+      ctx.onScreen?.(job);
+      driver.listPace = p5.listPace;
+      driver.pacing = p5.pacing;
+      driver.pace = p5.pace;
+      driver.collectFirst = p5.collectFirst;
+      driver.rescan = p5.rescan;
+    }
+    return driver;
+  }
+
   // src/core/drivers.ts
   async function single(run2) {
     try {
@@ -3609,7 +5277,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     } catch (err2) {
       if (isAbortError(err2)) throw err2;
       if (err2 instanceof IgApiError) {
-        if (err2.kind === "login" || err2.kind === "checkpoint" || err2.kind === "blocked" || err2.kind === "drift" || err2.kind === "rate") throw err2;
+        if (endsJob(err2)) throw err2;
         if (err2.kind === "notfound") return "gone";
         if (err2.kind === "forbidden") return "forbidden";
       }
@@ -3627,18 +5295,33 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     return me;
   }
   var nextCursor = (more, next) => more !== false && next !== null && next !== void 0 && next !== "" ? String(next) : null;
+  function listed(list) {
+    if (!Array.isArray(list)) throw new IgApiError("drift", 200, "The answer has no list");
+    return list;
+  }
   function activityDriver(ctx, kind) {
+    const BATCH = kind === "comments" ? 10 : 25;
     let bulkBroken = false;
-    const query = () => ({ oldestFirst: ctx.oldestFirst(), ...activityWindow(ctx.filter()) });
-    const singleAction = (it) => single(() => kind === "comments" ? ctx.api.deleteComment(it.mediaId, it.key) : ctx.api.unlike(it.mediaId));
-    return {
-      batchSize: kind === "comments" ? 10 : 25,
+    let alone2 = 0;
+    const query = (job) => {
+      const oldestFirst = ctx.oldestFirst();
+      const { start, end } = activityWindow(ctx.filter());
+      const limit = startLimit(job, ctx.api.clockGap, oldestFirst);
+      const seconds = limit === null ? -1 : Math.floor(limit / 1e3);
+      return { oldestFirst, start, end: seconds < 0 ? end : end < 0 ? seconds : Math.min(end, seconds) };
+    };
+    const checkedLater = (job, items) => !job.target.items || !!job.target.verify && !items.some((it) => it.key.endsWith("_0"));
+    const singleAction = (it, signal) => single(() => kind === "comments" ? ctx.api.deleteComment(it.mediaId, it.key, signal) : ctx.api.unlike(it.mediaId, signal));
+    const driver = {
+      batchSize: BATCH,
       pace: 1.5,
       serverDates: true,
       rescan: true,
       async list(job, cursor, signal) {
         const next = cursor ? JSON.parse(cursor) : null;
-        const page = await ctx.api.activityPage(kind, next, query(), job.ids ?? [], signal);
+        const asked = query(job);
+        let page = await ctx.api.activityPage(kind, next, asked, job.ids ?? [], signal);
+        if (!next && Math.abs(query(job).end - asked.end) > 5) page = await ctx.api.activityPage(kind, null, query(job), page.ids, signal);
         job.ids = page.ids;
         if (page.unreadable && !page.items.length) {
           throw new IgApiError("drift", 200, "Your activity answered in a format Uninstagram cannot read");
@@ -3646,29 +5329,43 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
         return { items: page.items, cursor: page.next ? JSON.stringify(page.next) : null };
       },
       async act(job, items, signal) {
-        if (!bulkBroken) {
+        if (!bulkBroken && !alone2) {
           try {
-            if (!job.ids?.length) job.ids = (await ctx.api.activityPage(kind, null, query(), [], signal)).ids;
-            const res = await ctx.api.activityAction(kind, items, query(), job.ids, signal);
-            return items.map(() => res.uncertain ? "uncertain" : "done");
+            if (!job.ids?.length) job.ids = (await ctx.api.activityPage(kind, null, query(job), [], signal)).ids;
+            const res = await ctx.api.activityAction(kind, items, query(job), job.ids, signal);
+            if (res.uncertain && kind === "likes" && !checkedLater(job, items)) {
+              alone2 = items.length;
+              driver.batchSize = 1;
+              if (items.length > 1) throw new IgApiError("fail", 500, "No clear answer");
+            } else return items.map(() => res.uncertain ? "uncertain" : "done");
           } catch (err2) {
             if (!(err2 instanceof IgApiError) || err2.kind !== "drift") throw err2;
             bulkBroken = true;
+            driver.batchSize = 1;
             ctx.log("warn", "log.bulkFallback", { error: err2.message });
+            if (items.length > 1) throw new IgApiError("fail", err2.status, "Bulk action not available");
           }
         }
-        return each(items, singleAction);
+        const outcomes = await each(items, (it) => singleAction(it, signal));
+        if (alone2 && (alone2 = Math.max(0, alone2 - items.length)) === 0 && !bulkBroken) driver.batchSize = BATCH;
+        return outcomes;
       }
     };
+    return driver;
   }
   function postsDriver(ctx) {
     return {
       batchSize: 1,
       pace: 2,
       serverDates: false,
-      async list(_job, cursor, signal) {
+      async list(job, cursor, signal) {
         const res = await ctx.api.userFeed(needMe(ctx), cursor || void 0, signal);
-        return { items: (res.items ?? []).map((m5) => mediaItem(m5, "posts")), cursor: nextCursor(res.more_available, res.next_max_id) };
+        const limit = startLimit(job, ctx.api.clockGap);
+        const all = listed(res.items);
+        const own = all.filter((m5) => !m5.user?.pk || String(m5.user.pk) === ctx.meId());
+        if (own.length < all.length) ctx.log("info", "log.othersPosts", { n: all.length - own.length });
+        const items = own.map((m5) => mediaItem(m5, "posts")).filter((it) => limit === null || it.timestamp === null || it.timestamp <= limit);
+        return { items, cursor: nextCursor(res.more_available, res.next_max_id) };
       },
       act: (job, items, signal) => each(items, (it) => single(() => job.target.postAction === "archive" ? ctx.api.archivePost(it.mediaId, signal) : ctx.api.deletePost(it.mediaId, it.kind, signal)))
     };
@@ -3681,7 +5378,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       collectFirst: true,
       async list(_job, cursor, signal) {
         const res = await ctx.api.savedFeed(cursor || void 0, signal);
-        return { items: res.items.map((m5) => mediaItem(m5, "saved")), cursor: nextCursor(res.more_available, res.next_max_id) };
+        return { items: listed(res.items).map((m5) => mediaItem(m5, "saved")), cursor: nextCursor(res.more_available, res.next_max_id) };
       },
       act: (_job, items, signal) => each(items, (it) => single(() => ctx.api.unsave(it.mediaId, signal)))
     };
@@ -3690,6 +5387,10 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     if (it.userId) return it.userId;
     try {
       const u4 = await ctx.api.userByUsername(it.owner, signal);
+      if (u4.is_verified && ctx.filter().skipVerified) {
+        ctx.log("info", "log.verifiedKept", { what: it.owner });
+        return null;
+      }
       it.userId = u4.pk;
       return u4.pk;
     } catch (err2) {
@@ -3704,30 +5405,46 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       pace: 4,
       serverDates: false,
       collectFirst: true,
-      async prepare(_job, signal) {
+      prepareItems: true,
+      async prepare(job, signal, step) {
         followers = null;
         if (!ctx.filter().notFollowingBack) return;
+        const given = job.target.items;
+        if (given && !job.resumed && given.every((it) => it.userId)) return;
         const me = needMe(ctx);
         const set = /* @__PURE__ */ new Set();
+        const names = /* @__PURE__ */ new Set();
+        const read2 = /* @__PURE__ */ new Set();
         let cursor = "";
         while (cursor !== null) {
+          read2.add(cursor);
           const res = await ctx.api.followers(me, cursor || void 0, signal);
-          for (const u4 of res.users ?? []) set.add(String(u4.pk));
+          if (!Array.isArray(res.users)) throw new IgApiError("drift", 200, "Your followers can’t be read");
+          for (const u4 of res.users) {
+            set.add(String(u4.pk));
+            if (u4.username) names.add(u4.username.toLowerCase());
+          }
           ctx.log("debug", "log.loadingFollowers", { n: set.size });
-          const next = nextCursor(void 0, res.next_max_id);
-          cursor = next && next !== cursor && res.users?.length ? next : null;
+          cursor = nextCursor(void 0, res.next_max_id);
+          if (cursor === null) break;
+          if (read2.has(cursor)) throw new IgApiError("drift", 200, "Your followers can’t be read to the end");
+          await step();
         }
+        if (!set.size) throw new IgApiError("drift", 200, "No follower found: impossible to know who follows you back");
         followers = set;
+        for (const it of given ?? []) {
+          it.flags = { ...it.flags, followsYou: !!it.userId && set.has(it.userId) || names.has(it.owner.toLowerCase()) };
+        }
         ctx.log("info", "log.followersLoaded", { n: set.size });
       },
       async list(_job, cursor, signal) {
         const res = await ctx.api.following(needMe(ctx), cursor || void 0, signal);
-        const items = (res.users ?? []).map((u4) => userItem(u4, "following", followers ? { followsYou: followers.has(String(u4.pk)) } : {}));
+        const items = listed(res.users).map((u4) => userItem(u4, "following", followers ? { followsYou: followers.has(String(u4.pk)) } : {}));
         return { items, cursor: nextCursor(void 0, res.next_max_id) };
       },
       act: (_job, items, signal) => each(items, async (it) => {
-        const id = await withUserId(ctx, it, signal);
-        return id ? single(() => ctx.api.unfollow(id, signal)) : "gone";
+        const id2 = await withUserId(ctx, it, signal);
+        return id2 ? single(() => ctx.api.unfollow(id2, signal)) : "gone";
       })
     };
   }
@@ -3739,19 +5456,19 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       collectFirst: true,
       async list(_job, cursor, signal) {
         const res = await ctx.api.followers(needMe(ctx), cursor || void 0, signal);
-        return { items: (res.users ?? []).map((u4) => userItem(u4, "followers", { followsYou: true })), cursor: nextCursor(void 0, res.next_max_id) };
+        return { items: listed(res.users).map((u4) => userItem(u4, "followers", { followsYou: true })), cursor: nextCursor(void 0, res.next_max_id) };
       },
       act: (_job, items, signal) => each(items, async (it) => {
-        const id = await withUserId(ctx, it, signal);
-        return id ? single(() => ctx.api.removeFollower(id, signal)) : "gone";
+        const id2 = await withUserId(ctx, it, signal);
+        return id2 ? single(() => ctx.api.removeFollower(id2, signal)) : "gone";
       })
     };
   }
   function createDrivers(ctx) {
-    const cache = /* @__PURE__ */ new Map();
+    const cache = /* @__PURE__ */ new WeakMap();
     return (job) => {
       const category = job.target.category;
-      let d4 = cache.get(job.id);
+      let d4 = cache.get(job);
       if (d4) return d4;
       switch (category) {
         case "comments":
@@ -3778,697 +5495,150 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
           break;
         }
       }
-      cache.set(job.id, d4);
+      cache.set(job, d4);
       return d4;
     };
   }
 
-  // src/core/engine.ts
-  function createJob(target2, id) {
-    return {
-      id,
-      target: target2,
-      status: "pending",
-      done: 0,
-      failed: 0,
-      skipped: 0,
-      matched: 0,
-      scanned: 0,
-      reappeared: 0,
-      total: null
-    };
-  }
-  var jobProcessed = (j3) => j3.done + j3.failed + j3.skipped + j3.matched;
-  var AdaptiveDelay = class {
-    constructor(adaptive, max2 = 8) {
-      this.adaptive = adaptive;
-      this.max = max2;
-    }
-    adaptive;
-    max;
-    factor = 1;
-    streak = 0;
-    onSuccess() {
-      if (!this.adaptive || this.factor <= 1) return;
-      if (++this.streak >= 10) {
-        this.factor = Math.max(1, this.factor * 0.8);
-        this.streak = 0;
-      }
-    }
-    onTrouble() {
-      this.streak = 0;
-      if (this.adaptive) this.factor = clamp(this.factor * 1.6, 1, this.max);
-    }
-  };
-  var MAX_LIST_FAILURES = 3;
-  var CleanEngine = class _CleanEngine {
-    constructor(drivers2, events = {}, deps = {}) {
-      this.drivers = drivers2;
-      this.events = events;
-      this.deps = deps;
-      this.sleep = deps.sleep ?? sleep;
-      this.now = deps.now ?? Date.now;
-    }
-    drivers;
-    events;
-    deps;
-    status = "idle";
-    jobs = [];
-    currentJob = null;
-    stats = _CleanEngine.emptyStats();
-    options;
-    controller = null;
-    pauseGate = null;
-    releasePause = null;
-    delay = new AdaptiveDelay(false);
-    recent = [];
-    activeSince = 0;
-    activeAccum = 0;
-    sinceCooldown = 0;
-    sleep;
-    now;
-    static emptyStats() {
-      return {
-        done: 0,
-        failed: 0,
-        skipped: 0,
-        matched: 0,
-        scanned: 0,
-        reappeared: 0,
-        rateLimits: 0,
-        rateLimitedMs: 0,
-        elapsedMs: 0,
-        delay: 0,
-        speedPerMin: 0,
-        etaMs: null,
-        total: null,
-        processed: 0,
-        cooldownUntil: null,
-        haltReason: null
-      };
-    }
-    get isActive() {
-      return this.status === "running" || this.status === "paused" || this.status === "stopping";
-    }
-    get dryRun() {
-      return this.options?.dryRun ?? false;
-    }
-    // ---- control ------------------------------------------------------------------------
-    pause() {
-      if (this.status !== "running") return;
-      this.status = "paused";
-      this.activeAccum += this.now() - this.activeSince;
-      this.pauseGate = new Promise((resolve) => this.releasePause = resolve);
-      this.log("info", "log.paused");
-      this.emit();
-    }
-    resume() {
-      if (this.status !== "paused") return;
-      this.status = "running";
-      this.activeSince = this.now();
-      this.releasePause?.();
-      this.pauseGate = null;
-      this.releasePause = null;
-      this.log("info", "log.resumed");
-      this.emit();
-    }
-    stop() {
-      if (!this.isActive) return;
-      if (this.status === "paused") this.activeSince = this.now();
-      this.status = "stopping";
-      this.controller?.abort();
-      this.releasePause?.();
-      this.pauseGate = null;
-      this.emit();
-    }
-    /** Lets the UI change speed while a run is in progress. */
-    updateSpeed(listDelay, actionDelay, adaptive) {
-      if (!this.options) return;
-      this.options.listDelay = listDelay;
-      this.options.actionDelay = actionDelay;
-      this.options.adaptive = adaptive;
-      this.delay = new AdaptiveDelay(adaptive);
-      this.emit();
-    }
-    // ---- main loop ------------------------------------------------------------------------
-    async run(jobs, options) {
-      if (this.isActive) throw new Error("Engine already running");
-      this.options = { ...options };
-      this.jobs = jobs;
-      this.stats = _CleanEngine.emptyStats();
-      this.recent = [];
-      this.activeAccum = 0;
-      this.sinceCooldown = 0;
-      this.activeSince = this.now();
-      this.delay = new AdaptiveDelay(options.adaptive);
-      this.controller = new AbortController();
-      this.status = "running";
-      this.deps.bindApiHooks?.({
-        onRateLimit: (waitMs) => {
-          this.stats.rateLimits++;
-          this.stats.rateLimitedMs += waitMs;
-          this.delay.onTrouble();
-          this.log("warn", "log.rateLimited", { seconds: Math.round(waitMs / 1e3) });
-          this.emit();
-        },
-        onRetry: (reason, attempt, waitMs) => this.log("warn", "log.retry", { reason, attempt, seconds: (waitMs / 1e3).toFixed(1) })
-      });
-      this.log("info", options.dryRun ? "log.previewStart" : "log.start", { jobs: jobs.length });
-      this.emit();
-      let halted = false;
-      try {
-        for (const job of jobs) {
-          if (job.status === "done" || job.status === "skipped") continue;
-          await this.checkpoint();
-          this.currentJob = job;
-          job.status = "running";
-          job.error = void 0;
-          this.log("info", "log.jobStart", { label: job.target.label, index: jobs.indexOf(job) + 1, count: jobs.length });
-          this.emit();
-          try {
-            await this.runJob(job);
-            job.status = "done";
-            this.log("success", "log.jobDone", {
-              label: job.target.label,
-              done: job.done,
-              matched: job.matched,
-              failed: job.failed,
-              skipped: job.skipped
-            });
-          } catch (err2) {
-            if (isAbortError(err2)) {
-              job.status = "stopped";
-              throw err2;
-            }
-            if (err2 instanceof IgApiError && (err2.kind === "login" || err2.kind === "checkpoint" || err2.kind === "blocked")) {
-              job.status = "stopped";
-              job.error = err2.kind;
-              this.stats.haltReason = err2.kind;
-              halted = true;
-              this.log("error", `log.halt.${err2.kind}`, { error: err2.message });
-              throw err2;
-            }
-            job.status = "failed";
-            job.error = err2 instanceof IgApiError ? `${err2.kind}: ${err2.message}` : err2.message;
-            this.log("error", err2 instanceof IgApiError && err2.kind === "drift" ? "log.jobDrift" : "log.jobFailed", {
-              label: job.target.label,
-              error: job.error
-            });
-          } finally {
-            if (job.status !== "stopped") job.total = jobProcessed(job);
-            this.events.onCheckpoint?.();
-            this.emit();
-          }
-        }
-      } catch (err2) {
-        if (isAbortError(err2)) this.log("warn", "log.stopped");
-        else if (!halted) this.log("error", "log.unexpected", { error: err2.message });
-      } finally {
-        this.activeAccum += this.now() - this.activeSince;
-        this.status = "finished";
-        this.currentJob = null;
-        this.stats.cooldownUntil = null;
-        this.deps.bindApiHooks?.(void 0);
-        this.computeStats();
-        this.log("success", this.options.dryRun ? "log.previewFinished" : "log.finished", {
-          done: this.stats.done,
-          matched: this.stats.matched,
-          failed: this.stats.failed,
-          skipped: this.stats.skipped
-        });
-        this.events.onCheckpoint?.();
-        this.emit();
-      }
-    }
-    async runJob(job) {
-      const driver = this.drivers(job);
-      const matcher = createMatcher(this.options.filter, { serverDates: driver.serverDates && !job.target.items });
-      if (!job.target.items) await driver.prepare?.(job, this.signal);
-      if (job.target.items) {
-        const items = job.target.items;
-        const doneKeys2 = job.target.verify && driver.rescan && !this.options.dryRun ? /* @__PURE__ */ new Set() : null;
-        await this.runItems(job, driver, items, matcher, true, doneKeys2);
-        if (doneKeys2?.size) {
-          await this.verifyItems(job, driver, matcher, doneKeys2);
-          job.cursor = `i:${items.length}`;
-        }
-        return;
-      }
-      if (driver.collectFirst) {
-        const collected = await this.collect(job, driver);
-        job.target = { ...job.target, items: collected };
-        job.cursor = "i:0";
-        return this.runItems(job, driver, collected, matcher, false);
-      }
-      const seen = /* @__PURE__ */ new Set();
-      const doneKeys = /* @__PURE__ */ new Set();
-      const maxPasses = this.options.dryRun || !driver.rescan ? 1 : Math.max(1, this.options.maxPasses);
-      for (let pass = job.pass ?? 1; pass <= maxPasses; pass++) {
-        job.pass = pass;
-        if (pass > 1) {
-          job.cursor = "";
-          this.log("info", "log.rescan", { label: job.target.label, pass });
-        }
-        const acted = await this.runListing(job, driver, matcher, seen, doneKeys, pass, false);
-        if (!acted) break;
-      }
-    }
-    /** Verification passes for a preview selection: only items already cleaned that came back are retried. */
-    async verifyItems(job, driver, matcher, doneKeys) {
-      const seen = /* @__PURE__ */ new Set();
-      for (let pass = 2; pass <= Math.max(1, this.options.maxPasses); pass++) {
-        job.pass = pass;
-        job.cursor = "";
-        this.log("info", "log.rescan", { label: job.target.label, pass });
-        const acted = await this.runListing(job, driver, matcher, seen, doneKeys, pass, true);
-        if (!acted) break;
-      }
-    }
-    /**
-     * Lists page by page and acts on matches as they come. With `onlyKnown`, only items of
-     * `doneKeys` (cleaned earlier, now back) are considered.
-     */
-    async runListing(job, driver, matcher, seen, doneKeys, pass, onlyKnown) {
-      let cursor = job.cursor ?? "";
-      let acted = 0;
-      let batch = [];
-      let listFailures = 0;
-      for (; ; ) {
-        await this.checkpoint();
-        let page;
-        try {
-          page = await driver.list(job, cursor, this.signal);
-          listFailures = 0;
-        } catch (err2) {
-          if (isAbortError(err2) || !(err2 instanceof IgApiError) || err2.kind === "login" || err2.kind === "checkpoint" || err2.kind === "blocked" || err2.kind === "drift" || ++listFailures >= MAX_LIST_FAILURES) throw err2;
-          this.log("warn", "log.listRetry", { error: err2.message, attempt: listFailures });
-          this.delay.onTrouble();
-          await this.wait(this.options.listDelay * 3 * listFailures);
-          continue;
-        }
-        if (page.total != null && pass === 1) job.total = Math.max(page.total, jobProcessed(job));
-        for (const it of page.items) {
-          if (pass > 1) {
-            if (doneKeys.has(it.key)) {
-              job.reappeared++;
-              this.stats.reappeared++;
-              job.done--;
-              this.stats.done--;
-              doneKeys.delete(it.key);
-              this.log("warn", "log.reappeared", { label: job.target.label });
-            } else if (onlyKnown || seen.has(it.key)) {
-              continue;
-            }
-          } else if (seen.has(it.key)) {
-            continue;
-          }
-          if (!seen.has(it.key)) {
-            seen.add(it.key);
-            job.scanned++;
-            this.stats.scanned++;
-          }
-          const reason = matcher(it);
-          if (reason) {
-            this.count(job, "skipped");
-            continue;
-          }
-          if (this.options.dryRun) {
-            this.count(job, "matched");
-            this.record(it, job, "matched");
-            continue;
-          }
-          batch.push(it);
-          if (batch.length >= driver.batchSize) {
-            await this.flush(job, driver, batch, doneKeys);
-            acted += batch.length;
-            batch = [];
-          }
-        }
-        if (batch.length) {
-          await this.flush(job, driver, batch, doneKeys);
-          acted += batch.length;
-          batch = [];
-        }
-        if (job.total !== null && jobProcessed(job) > job.total) job.total = jobProcessed(job);
-        this.emit();
-        if (page.cursor === null || page.cursor === cursor) break;
-        cursor = page.cursor;
-        job.cursor = cursor;
-        this.events.onCheckpoint?.();
-        await this.wait(this.options.listDelay * this.delay.factor);
-      }
-      return acted;
-    }
-    /** Lists every page before acting (follow lists, saved posts). */
-    async collect(job, driver) {
-      const out = [];
-      const seen = /* @__PURE__ */ new Set();
-      let cursor = "";
-      let failures = 0;
-      for (; ; ) {
-        await this.checkpoint();
-        let page;
-        try {
-          page = await driver.list(job, cursor, this.signal);
-          failures = 0;
-        } catch (err2) {
-          if (isAbortError(err2) || !(err2 instanceof IgApiError) || err2.kind === "login" || err2.kind === "checkpoint" || err2.kind === "blocked" || err2.kind === "drift" || ++failures >= MAX_LIST_FAILURES) throw err2;
-          this.log("warn", "log.listRetry", { error: err2.message, attempt: failures });
-          await this.wait(this.options.listDelay * 3 * failures);
-          continue;
-        }
-        for (const it of page.items) {
-          if (seen.has(it.key)) continue;
-          seen.add(it.key);
-          out.push(it);
-        }
-        this.log("debug", "log.collecting", { label: job.target.label, n: out.length });
-        job.total = page.total ?? out.length;
-        this.emit();
-        if (page.cursor === null || page.cursor === cursor || !page.items.length) break;
-        cursor = page.cursor;
-        await this.wait(this.options.listDelay * this.delay.factor);
-      }
-      job.total = out.length;
-      return out;
-    }
-    /** Known item lists: preview selection, data package, collected lists. */
-    async runItems(job, driver, items, matcher, explicit, doneKeys = null) {
-      job.total = items.length;
-      this.emit();
-      let start = Number(/^i:(\d+)$/.exec(job.cursor ?? "")?.[1] ?? 0);
-      let batch = [];
-      let forbiddenStreak = 0;
-      for (let i5 = start; i5 < items.length; i5++) {
-        await this.checkpoint();
-        const it = items[i5];
-        job.scanned++;
-        this.stats.scanned++;
-        const reason = matcher(it);
-        if (reason) this.count(job, "skipped");
-        else if (this.options.dryRun) {
-          this.count(job, "matched");
-          this.record(it, job, "matched");
-        } else batch.push(it);
-        if (batch.length >= driver.batchSize || i5 === items.length - 1 && batch.length) {
-          const outcomes = await this.flush(job, driver, batch, doneKeys);
-          batch = [];
-          forbiddenStreak = outcomes.every((o5) => o5 === "forbidden") ? forbiddenStreak + 1 : 0;
-          if (forbiddenStreak >= 5) throw new IgApiError("forbidden", 403, "Too many refusals in a row");
-        }
-        job.cursor = `i:${i5 + 1}`;
-        start = i5 + 1;
-        if (i5 % 25 === 24) this.events.onCheckpoint?.();
-      }
-      if (explicit) this.emit();
-    }
-    // ---- acting ----------------------------------------------------------------------------
-    async flush(job, driver, items, doneKeys) {
-      await this.checkpoint();
-      let outcomes = [];
-      for (let attempt = 1; ; attempt++) {
-        try {
-          outcomes = await driver.act(job, items, this.signal);
-          break;
-        } catch (err2) {
-          if (isAbortError(err2)) throw err2;
-          if (err2 instanceof IgApiError && (err2.kind === "login" || err2.kind === "checkpoint" || err2.kind === "blocked" || err2.kind === "drift")) throw err2;
-          this.delay.onTrouble();
-          if (attempt >= this.options.maxAttempts) {
-            this.log("error", "log.actionFailed", { error: err2.message, n: items.length });
-            outcomes = items.map(() => "failed");
-            break;
-          }
-          await this.wait(this.options.actionDelay * driver.pace * attempt * this.delay.factor);
-        }
-      }
-      items.forEach((it, i5) => {
-        const outcome = outcomes[i5] ?? "failed";
-        switch (outcome) {
-          case "done":
-          case "uncertain":
-            this.count(job, "done");
-            doneKeys?.add(it.key);
-            this.record(it, job, "done");
-            this.delay.onSuccess();
-            break;
-          case "gone":
-            this.count(job, "skipped");
-            break;
-          case "forbidden":
-            this.count(job, "failed");
-            this.log("warn", "log.forbidden", { what: it.owner || it.key });
-            break;
-          default:
-            this.count(job, "failed");
-            this.log("error", "log.itemFailed", { what: it.owner || it.key });
-        }
-      });
-      this.events.onCheckpoint?.();
-      this.sinceCooldown += items.length;
-      await this.wait(this.options.actionDelay * driver.pace * this.delay.factor);
-      await this.maybeCooldown();
-      return outcomes;
-    }
-    async maybeCooldown() {
-      const every = this.options.cooldownEvery;
-      if (!every || this.sinceCooldown < every || this.options.dryRun) return;
-      this.sinceCooldown = 0;
-      this.stats.cooldownUntil = this.now() + this.options.cooldownMs;
-      this.log("info", "log.cooldown", { minutes: Math.round(this.options.cooldownMs / 6e4), n: every });
-      this.emit();
-      try {
-        await this.wait(this.options.cooldownMs);
-      } finally {
-        this.stats.cooldownUntil = null;
-        this.emit();
-      }
-    }
-    count(job, field) {
-      job[field]++;
-      this.stats[field]++;
-      this.tick();
-    }
-    record(it, job, status) {
-      this.events.onRecord?.({
-        key: it.key,
-        category: it.category,
-        where: job.target.label,
-        owner: it.owner,
-        text: it.text,
-        timestamp: it.timestamp !== null ? new Date(it.timestamp).toISOString() : "",
-        url: it.url,
-        thumb: it.thumb,
-        kind: it.kind,
-        mediaId: it.mediaId,
-        userId: it.userId,
-        status
-      });
-    }
-    // ---- plumbing ---------------------------------------------------------------------------
-    get signal() {
-      return this.controller?.signal;
-    }
-    async checkpoint() {
-      const signal = this.signal;
-      if (signal?.aborted) throw new AbortedError();
-      while (this.pauseGate) {
-        await this.pauseGate;
-        if (signal?.aborted) throw new AbortedError();
-      }
-    }
-    wait(ms) {
-      return this.sleep(Math.round(ms), this.signal);
-    }
-    tick() {
-      const now = this.now();
-      this.recent.push(now);
-      while (this.recent.length > 2 && now - this.recent[0] > 12e4) this.recent.shift();
-      if (this.recent.length > 200) this.recent.shift();
-      this.emit();
-    }
-    computeStats() {
-      const s5 = this.stats;
-      s5.processed = s5.done + s5.failed + s5.skipped + s5.matched;
-      s5.elapsedMs = this.activeAccum + (this.status === "running" ? this.now() - this.activeSince : 0);
-      s5.delay = Math.round((this.options?.actionDelay ?? 0) * this.delay.factor);
-      const r4 = this.recent;
-      const span = r4.length >= 2 ? r4[r4.length - 1] - r4[0] : 0;
-      s5.speedPerMin = span > 0 ? Math.round((r4.length - 1) / span * 6e4) : 0;
-      const known = this.jobs.filter((j3) => j3.total !== null);
-      s5.total = known.length === this.jobs.length && known.length ? known.reduce((sum, j3) => sum + (j3.total ?? 0), 0) : null;
-      const remaining = s5.total !== null ? Math.max(0, s5.total - s5.processed) : null;
-      s5.etaMs = remaining !== null && s5.speedPerMin > 0 ? remaining / s5.speedPerMin * 6e4 : null;
-    }
-    emit() {
-      this.computeStats();
-      this.events.onUpdate?.();
-    }
-    log(level, key, params) {
-      this.events.onLog?.(level, key, params);
-    }
-  };
-
-  // src/platform/dmDriver.ts
-  var ATTR = "data-uig-id";
+  // src/platform/dmPage.ts
   var BUSY = "data-uig-busy";
-  var DONE = "data-uig-done";
+  var ARTICLE = '[role="article"][aria-roledescription]';
+  var fold = (s5) => (s5 ?? "").normalize("NFC").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
   var UNSEND_WORDS = [
     "unsend",
-    "annuler l’envoi",
     "annuler l'envoi",
+    "annuler l'envoi du message",
     "retirer",
     "annulla invio",
     "retirar",
     "deshacer",
     "deshacer envío",
+    "anular envío",
     "zurücknehmen",
     "nachricht zurückrufen",
     "cancelar envio",
     "ongedaan maken"
   ];
-  var MORE_LABELS = [
-    '[aria-label^="See more options for message"]',
-    '[aria-label^="Voir plus d’options"]',
-    '[aria-label^="Plus d’options"]',
-    '[aria-label*="more options" i]',
-    '[aria-label*="plus d’options" i]',
-    `[aria-label*="plus d'options" i]`,
-    '[aria-label*="opzioni" i]',
-    '[aria-label*="opciones" i]',
-    '[aria-label*="Optionen" i]',
-    '[aria-label*="options" i]',
-    '[aria-label="More"]',
-    '[aria-label="Plus"]'
-  ];
-  var UNSENT_RE = /you unsent a message|vous avez retiré un message|vous avez annulé l’envoi|hai annullato l'invio|anulaste el envío|du hast eine nachricht zurückgenommen/i;
-  var norm = (s5) => (s5 ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-  var scrolls = (el) => {
-    const oy = getComputedStyle(el).overflowY;
-    return oy === "auto" || oy === "scroll";
-  };
-  var overflows = (el) => el.scrollHeight > el.clientHeight + 4;
-  function findScroller() {
-    const pagelet = document.querySelector('[data-pagelet="IGDMessagesList"]') ?? document.querySelector('[role="main"] [role="grid"]')?.parentElement ?? null;
-    if (!pagelet) return null;
-    let firstScrolling = null;
-    const queue = [[pagelet, 0]];
-    while (queue.length) {
-      const [el, depth] = queue.shift();
-      if (scrolls(el)) {
-        if (overflows(el)) return el;
-        firstScrolling ??= el;
+  var CANCEL_WORDS = ["cancel", "annuler", "annulla", "cancelar", "abbrechen", "annuleren"];
+  var OPTIONS_RE = /options? (for|pour|per|para|für|voor)\b.*?\bmess[a-z]*|options? (du|de|del) (message|mensaje)|opzioni .*?messaggio|opciones .*?mensaje|opções .*?mensagem|optionen .*?nachricht/;
+  var keys = {};
+  function react(el, kind) {
+    const host = el;
+    const known = keys[kind];
+    if (known && host[known]) return host[known];
+    const key = Object.keys(host).find((k4) => k4.startsWith(`__react${kind}$`));
+    if (!key) return null;
+    keys[kind] = key;
+    return host[key];
+  }
+  function* owners(el) {
+    let from = el;
+    while (from && !react(from, "Fiber")) from = from.parentElement;
+    let fiber = from && react(from, "Fiber");
+    for (let n3 = 0; fiber && n3 < 500; fiber = fiber.return, n3++) {
+      const props = fiber.memoizedProps;
+      if (!props || typeof props !== "object") continue;
+      yield props;
+      if (props.currentMessageRef) return;
+    }
+  }
+  var bare = (v4) => typeof v4 === "string" && v4 ? v4.replace(/^SlideMessage:/, "") : null;
+  var idsOf = (ref) => [ref?.id, ref?.message_id, ref?.__id].map(bare).filter((x5) => !!x5);
+  function same(ids, ref) {
+    const own = idsOf(ref);
+    return own.length ? own.some((x5) => ids.has(x5)) : null;
+  }
+  function about(el, ids) {
+    let sure = null;
+    for (const p5 of owners(el)) {
+      for (const ref of [p5.messageRef, p5.slideMessageRef, p5.currentMessageRef, p5.entryPointParams]) {
+        const answer = ref ? same(ids, ref) : null;
+        if (answer === false) return false;
+        if (answer) sure = true;
       }
-      if (depth < 12) for (const c4 of el.children) queue.push([c4, depth + 1]);
     }
-    return firstScrolling ?? pagelet;
+    return sure;
   }
-  function findRowsParent(scroller) {
-    let best = scroller;
-    let bestCount = scroller.children.length;
-    const queue = [[scroller, 0]];
-    while (queue.length) {
-      const [el, depth] = queue.shift();
-      if (el.children.length > bestCount) {
-        best = el;
-        bestCount = el.children.length;
+  var listRoot = () => document.querySelector('[data-pagelet="IGDMessagesList"]') ?? document.querySelector('[role="main"]');
+  function rowAt(el) {
+    let fiber = react(el, "Fiber")?.return ?? null;
+    for (let n3 = 0; fiber && typeof fiber.type !== "string" && n3 < 12; fiber = fiber.return, n3++) {
+      const ref = fiber.memoizedProps?.currentMessageRef;
+      if (!ref) continue;
+      const ids = idsOf(ref);
+      if (!ids.length) return null;
+      return { el, id: ids[0], ids: new Set(ids), notice: !!react(el, "Props")?.children?.props?.children?.props?.slideMessageAdminText };
+    }
+    return null;
+  }
+  function triggers(el) {
+    const children = react(el, "Props")?.children;
+    return Array.isArray(children) ? children.flat().map((c4) => c4?.props).filter((p5) => typeof p5?.hasMore === "boolean") : [];
+  }
+  function scan() {
+    const out = { rows: [], above: null, below: null, loading: false };
+    const visit = (el, depth) => {
+      const row = rowAt(el);
+      if (row) return void out.rows.push(row);
+      if (out.above === null) {
+        const [above, below] = triggers(el);
+        if (above) out.above = above.hasMore || above.isLoading === true;
+        if (below) out.below = below.hasMore || below.isLoading === true;
+        out.loading = above?.isLoading === true || below?.isLoading === true;
       }
-      if (depth < 6) for (const c4 of el.children) queue.push([c4, depth + 1]);
-    }
-    return best;
-  }
-  function isOwnRow(row) {
-    if (!row.querySelector('[role="none"], [role="presentation"]')) return false;
-    const queue = [[row, 0]];
-    while (queue.length) {
-      const [el, depth] = queue.shift();
-      if (getComputedStyle(el).justifyContent === "flex-end") return true;
-      if (depth < 8) for (const c4 of el.children) queue.push([c4, depth + 1]);
-    }
-    return false;
-  }
-  function rowKind(row) {
-    if (row.querySelector('audio, [aria-label*="audio" i], [aria-label*="vocal" i]')) return "voice";
-    if (row.querySelector("video")) return "video";
-    if (row.querySelector('a[href*="/reel/"], a[href*="/p/"]')) return "reel";
-    if (row.querySelector('img:not([alt=""]):not([draggable="false"])')) return "photo";
-    if (row.querySelector('a[href^="http"]')) return "link";
-    return "text";
-  }
-  var seq = 0;
-  function visibleOwnMessages() {
-    const scroller = findScroller();
-    if (!scroller) return [];
-    const parent = findRowsParent(scroller);
-    return [...parent.children].filter((r4) => r4 instanceof HTMLElement && !r4.hasAttribute(DONE) && !UNSENT_RE.test(r4.innerText ?? "") && isOwnRow(r4));
-  }
-  function toItem(row, threadId, owner) {
-    let key = row.getAttribute(ATTR);
-    if (!key) {
-      key = `dm-${threadId}-${++seq}`;
-      row.setAttribute(ATTR, key);
-    }
-    const text = (row.innerText ?? "").replace(/\s+\n/g, "\n").trim().slice(0, 1e3);
-    return {
-      key,
-      category: "dms",
-      text,
-      owner,
-      timestamp: null,
-      url: `https://www.instagram.com/direct/t/${threadId}/`,
-      thumb: null,
-      kind: rowKind(row)
+      if (depth < 60) for (const child of el.children) visit(child, depth + 1);
     };
+    const root = listRoot();
+    if (root) visit(root, 0);
+    return out;
   }
-  function hover(row) {
-    const r4 = row.getBoundingClientRect();
-    const init = { bubbles: true, clientX: r4.left + r4.width / 2, clientY: r4.top + r4.height / 2 };
-    const queue = [[row, 0]];
-    while (queue.length) {
-      const [el, depth] = queue.shift();
-      for (const type of ["pointerover", "pointerenter", "mouseover", "mouseenter", "pointermove", "mousemove"]) {
-        const Ctor = type.startsWith("pointer") && typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
-        el.dispatchEvent(new Ctor(type, init));
+  var visible = (el) => el.isConnected && el.getClientRects().length > 0;
+  function kindOf2(type, article) {
+    const kind = kindOf({ content: { __typename: type } });
+    if (kind !== "other") return kind;
+    if (article.querySelector('a[href*="/reel/"]')) return "reel";
+    if (article.querySelector("a[href]")) return "link";
+    if (article.querySelector("video")) return "video";
+    return "other";
+  }
+  function read(row) {
+    const article = [...row.el.querySelectorAll(ARTICLE)].find(visible);
+    if (!article) return null;
+    let leaf = article;
+    while (leaf.firstElementChild) leaf = leaf.firstElementChild;
+    let own = null;
+    let doubt = false;
+    let time = null;
+    let type = "";
+    let said = null;
+    let inside = true;
+    for (const p5 of owners(leaf)) {
+      if (p5.slideMessageText) inside = false;
+      if (inside && typeof p5.text === "string") said = p5.text;
+      if (typeof p5.outgoing === "boolean") {
+        if (own !== null && own !== p5.outgoing) doubt = true;
+        own = p5.outgoing;
       }
-      if (depth < 8) for (const c4 of el.children) queue.push([c4, depth + 1]);
+      const ref = p5.slideMessageRef ?? p5.messageRef;
+      if (!ref) continue;
+      if (same(row.ids, ref) === false) doubt = true;
+      time ??= Number(ref.timestamp_ms) || null;
+      type ||= String(ref.content?.__typename ?? "");
+      if (ref.tombstone_reason || /ERROR|OPTIMISTIC/.test(String(ref.client__send_status ?? ""))) doubt = true;
+      const viewer = p5.threadRef?.viewer?.interop_messaging_user_fbid;
+      if (viewer && ref.sender_fbid && typeof p5.outgoing === "boolean" && String(viewer) === String(ref.sender_fbid) !== p5.outgoing) doubt = true;
     }
+    const kind = kindOf2(type, article);
+    const text2 = (kind === "text" ? said : null) ?? article.innerText ?? "";
+    return { own: doubt ? null : own, fleeting: /Raven/.test(type), kind, text: text2.replace(/\s+\n/g, "\n").trim().slice(0, 1e3), time };
   }
-  function unhover(row) {
-    for (const type of ["pointerout", "pointerleave", "mouseout", "mouseleave"]) row.dispatchEvent(new MouseEvent(type, { bubbles: true }));
-  }
-  function findMoreButton(row) {
-    for (const sel of MORE_LABELS) {
-      const el = row.querySelector(sel);
-      if (el) return el.closest('[role="button"], button') ?? el;
-    }
-    return row.querySelector('[role="button"][aria-haspopup="menu"]');
-  }
-  function findUnsendItem() {
-    const roots = document.querySelectorAll('[role="menu"], [role="dialog"], [role="listbox"]');
-    for (const root of roots) {
-      for (const el of root.querySelectorAll('[role="menuitem"], [role="button"], button, div[tabindex], span')) {
-        if (UNSEND_WORDS.includes(norm(el.innerText || el.textContent))) {
-          return el.closest('[role="menuitem"], [role="button"], button') ?? el;
-        }
-      }
+  function scrollerOf(row) {
+    for (let el = row.el.parentElement; el; el = el.parentElement) {
+      if (/auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
     }
     return null;
   }
-  function findConfirmButton() {
-    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
-    for (const d4 of dialogs.reverse()) {
-      const buttons = [...d4.querySelectorAll('button, [role="button"]')];
-      const match = buttons.find((b3) => UNSEND_WORDS.includes(norm(b3.innerText || b3.textContent)));
-      if (match) return match;
-    }
-    return null;
-  }
-  function click(el) {
-    el.scrollIntoView?.({ block: "nearest" });
-    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
-    el.click();
-  }
-  async function waitFor(find, timeout, signal, step = 120) {
+  async function waitFor(find, timeout, signal, step = 60) {
     const end = Date.now() + timeout;
     for (; ; ) {
       throwIfAborted(signal);
@@ -4478,84 +5648,465 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       await sleep(step, signal);
     }
   }
-  var jitter = (min, max2) => min + Math.random() * (max2 - min);
-  function closeMenus() {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  async function painted(signal) {
+    await Promise.race([new Promise((r4) => requestAnimationFrame(() => requestAnimationFrame(r4))), sleep(3e3, signal)]);
   }
-  async function unsend(row, signal) {
-    if (!row.isConnected) return "gone";
-    row.setAttribute(BUSY, "");
-    try {
-      row.scrollIntoView?.({ block: "center" });
-      await sleep(jitter(150, 300), signal);
-      hover(row);
-      const more = await waitFor(() => findMoreButton(row), 2500, signal);
-      if (!more) return "failed";
-      click(more);
-      const item = await waitFor(findUnsendItem, 2500, signal);
-      if (!item) {
-        closeMenus();
-        return "forbidden";
+  function optionsButton(row) {
+    for (const el of row.el.querySelectorAll("[aria-label]")) {
+      if (OPTIONS_RE.test(fold(el.getAttribute("aria-label")))) return el.closest('[role="button"], button') ?? el;
+    }
+    for (const el of row.el.querySelectorAll('[role="button"], button')) {
+      for (const p5 of owners(el)) if (p5.popoverType === "menu" && p5.entryPointParams?.message_id) return el;
+    }
+    return null;
+  }
+  async function reachOptions(row, signal) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const button = optionsButton(row);
+      if (button) return button;
+      const message = row.el.querySelector(ARTICLE);
+      if (!message) return null;
+      const r4 = message.getBoundingClientRect();
+      const init = { bubbles: true, clientX: r4.left + r4.width / 2, clientY: r4.top + r4.height / 2, pointerType: "mouse" };
+      for (let el = message; el && row.el.contains(el); el = el.parentElement) {
+        for (const type of ["pointerover", "pointerenter", "pointermove"]) el.dispatchEvent(new PointerEvent(type, { ...init, bubbles: type !== "pointerenter" }));
+        for (const type of ["mouseover", "mouseenter", "mousemove"]) el.dispatchEvent(new MouseEvent(type, { ...init, bubbles: type !== "mouseenter" }));
       }
-      click(item);
-      const confirm = await waitFor(findConfirmButton, 2500, signal);
-      if (confirm) click(confirm);
-      const settled = await waitFor(() => !findConfirmButton() ? true : null, 6e3, signal);
-      if (!settled) {
-        closeMenus();
-        return "failed";
-      }
-      row.setAttribute(DONE, "");
-      return "done";
-    } finally {
-      row.removeAttribute(BUSY);
-      unhover(row);
+      await sleep(120, signal);
+    }
+    return optionsButton(row);
+  }
+  var overlays = () => [...document.querySelectorAll('[role="menu"], [role="dialog"], [role="alertdialog"]')].filter(visible);
+  var isRed = (el) => {
+    for (const p5 of owners(el)) if (p5.labelProps?.color === "errorOrDestructive" || p5.color === "errorOrDestructive") return true;
+    return false;
+  };
+  function entriesOf(menu) {
+    const all = [...menu.querySelectorAll('[role="menuitem"], [role="button"], button')].filter(visible);
+    const entries = all.filter((el) => getComputedStyle(el).pointerEvents !== "none");
+    return { entries, complete: entries.length > 0 && entries.length === all.length };
+  }
+  function menuEntry(menu) {
+    const { entries } = entriesOf(menu);
+    const named = entries.find((el) => UNSEND_WORDS.includes(fold(el.innerText)));
+    if (named) return named;
+    const red = entries.filter(isRed);
+    return red.length === 1 ? red[0] : null;
+  }
+  function confirmIn(dialog) {
+    const buttons = [...dialog.querySelectorAll('button, [role="button"]')].filter(visible);
+    const has = (words) => buttons.find((b3) => words.includes(fold(b3.innerText)));
+    const confirm = has(UNSEND_WORDS);
+    if (confirm && has(CANCEL_WORDS)) return confirm;
+    const red = buttons.filter(isRed);
+    return buttons.length === 2 && red.length === 1 ? red[0] : null;
+  }
+  function closable(el) {
+    if (el.getAttribute("role") === "menu" || confirmIn(el)) return true;
+    for (const p5 of owners(el)) if (idsOf(p5.messageRef).length || p5.entryPointParams?.message_id) return true;
+    return false;
+  }
+  async function closeOverlays(signal) {
+    for (let i5 = 0; i5 < 3 && overlays().some(closable); i5++) {
+      for (const type of ["keydown", "keyup"]) document.body.dispatchEvent(new KeyboardEvent(type, { key: "Escape", code: "Escape", bubbles: true }));
+      await sleep(150, signal);
     }
   }
-  async function loadOlder(signal) {
-    const scroller = findScroller();
-    if (!scroller) return false;
-    const before = scroller.scrollHeight;
-    const reversed = getComputedStyle(scroller).flexDirection === "column-reverse";
-    scroller.scrollTop = reversed ? -scroller.scrollHeight : 0;
-    scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
-    await sleep(400, signal);
-    await waitFor(() => scroller.querySelector('[role="progressbar"]') ? null : true, 8e3, signal, 200);
-    await sleep(jitter(500, 900), signal);
-    return scroller.scrollHeight > before + 10;
+  async function unsend(row, check, signal) {
+    await closeOverlays(signal);
+    row.el.setAttribute(BUSY, "");
+    const unstoppable = new AbortController().signal;
+    try {
+      const before = new Set(overlays());
+      const more = await reachOptions(row, signal);
+      if (!more) return "failed";
+      for (const p5 of owners(more)) {
+        const id2 = bare(p5.entryPointParams?.message_id);
+        if (id2) row.ids.add(id2);
+      }
+      check();
+      more.click();
+      const opened = () => overlays().filter((m5) => !before.has(m5) && about(m5, row.ids) === true);
+      if (!await waitFor(() => opened()[0] ?? null, 2500, signal)) {
+        if (overlays().some((m5) => !before.has(m5) && about(m5, row.ids) === null)) throw new IgApiError("drift", 0, "The menu does not say which message it is about");
+        return "failed";
+      }
+      let filledAt = 0;
+      const entry = await waitFor(() => {
+        for (const menu of opened()) {
+          const found = menuEntry(menu);
+          if (found) return found;
+          if (!entriesOf(menu).complete) filledAt = 0;
+          else filledAt ||= Date.now();
+        }
+        return filledAt && Date.now() - filledAt > 800 ? "none" : null;
+      }, 8e3, signal);
+      if (!entry) return "failed";
+      if (entry === "none") return "forbidden";
+      if (about(entry, row.ids) === false) return "failed";
+      check();
+      const old = new Set(overlays());
+      entry.click();
+      let mute = false;
+      const confirm = await waitFor(() => {
+        for (const dialog of overlays()) {
+          const button = old.has(dialog) ? null : confirmIn(dialog);
+          const sure = button && about(button, row.ids);
+          if (sure) return button;
+          if (button && sure === null) mute = true;
+        }
+        return null;
+      }, 6e3, signal);
+      if (!confirm) {
+        if (mute) throw new IgApiError("drift", 0, "The confirmation does not say which message it removes");
+        return "failed";
+      }
+      check();
+      confirm.click();
+      const look = () => {
+        try {
+          check();
+        } catch {
+          return "away";
+        }
+        return scan().rows.some((r4) => r4.id === row.id) ? null : "left";
+      };
+      const first2 = await waitFor(look, 6e3, unstoppable);
+      if (!first2) return "failed";
+      if (first2 === "away") return "uncertain";
+      await sleep(1200, unstoppable);
+      return await waitFor(look, 5e3, unstoppable) ? "done" : "failed";
+    } finally {
+      if (row.el.isConnected) row.el.removeAttribute(BUSY);
+      await closeOverlays(unstoppable).catch(() => {
+      });
+    }
   }
-  function createDmDriver() {
-    let stale = 0;
+  var WINDOW = 8;
+  var LATE_REFUSAL = 5e3;
+  var PASSING = 4e3;
+  function createPageDmDriver(ctx) {
+    let counts = { read: 0, mine: 0, hidden: 0, unclear: 0 };
+    let seen = /* @__PURE__ */ new Set();
+    let missed = 0;
+    let oldest = null;
+    let readable = false;
+    let incomplete = false;
+    let settled = false;
+    let bottomless = false;
+    const unsent = /* @__PURE__ */ new Map();
+    const seenAgain = /* @__PURE__ */ new Map();
+    let confirmedAt = 0;
+    let above = null;
+    let closing = false;
+    let returned = [];
+    let last = [];
+    const stillOpen = (threadId) => {
+      if (!threadId || readLocation().threadId !== threadId) throw new IgApiError("refused", 0, "The conversation is no longer open");
+      return threadId;
+    };
+    const gate = async () => {
+      try {
+        await ctx.gate?.();
+      } catch (err2) {
+        if (!closing || !isAbortError(err2)) throw err2;
+      }
+    };
+    async function ready(threadId, signal) {
+      await gate();
+      for (let told = false; document.hidden; told = true) {
+        if (!told) ctx.log("warn", "log.dmHidden");
+        await sleep(1e3, signal);
+        await gate();
+      }
+      stillOpen(threadId);
+    }
+    async function draw(threadId, row, block, signal) {
+      const look = () => row.el.isConnected ? read(row) : "left";
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await ready(threadId, signal);
+        const shown = look();
+        if (shown) return shown;
+        row.el.scrollIntoView({ block });
+        const found = await waitFor(look, 2500, signal);
+        if (found) return found;
+        if (document.hidden) attempt--;
+      }
+      return null;
+    }
+    async function load2(threadId, way, signal) {
+      const edge = (rows) => rows[way === "above" ? 0 : rows.length - 1];
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await ready(threadId, signal);
+        const before = scan();
+        const row = edge(before.rows);
+        if (!row) return before[way] === false ? "end" : "stuck";
+        const known = new Set(before.rows.map((r4) => r4.id));
+        const scroller = scrollerOf(row);
+        const sign = way === "above" ? -1 : 1;
+        if (attempt || way === "below") {
+          scroller?.scrollBy({ top: -sign * Math.max(400, scroller.clientHeight) });
+          await painted(signal);
+          await sleep(200, signal);
+        }
+        row.el.scrollIntoView({ block: way === "above" ? "start" : "end" });
+        scroller?.scrollBy({ top: sign * 1e7 });
+        await painted(signal);
+        let quietSince = 0;
+        let idleSince = Date.now();
+        const answer = await waitFor(() => {
+          const now = scan();
+          const reached = edge(now.rows);
+          if (reached && !known.has(reached.id)) return "more";
+          if (now[way] !== false) quietSince = 0;
+          else if (Date.now() - (quietSince ||= Date.now()) >= 600) return "end";
+          if (now.loading) idleSince = Date.now();
+          return Date.now() - idleSince > 2500 ? "again" : null;
+        }, 15e3, signal);
+        if (answer && answer !== "again") return answer;
+        if (document.hidden) attempt--;
+      }
+      return "stuck";
+    }
+    async function settle(threadId, signal) {
+      if (settled) return;
+      if (!await waitFor(() => scan().rows.length || null, 8e3, signal)) {
+        if (scan().above !== false) throw new IgApiError("drift", 0, "No message recognised on the page");
+      }
+      const mark = () => scan().rows.map((r4) => r4.id).slice(-3).join();
+      for (let i5 = 0, before = mark(); i5 < 10; i5++) {
+        await sleep(700, signal);
+        stillOpen(threadId);
+        const now = mark();
+        if (now === before) break;
+        before = now;
+      }
+      while (scan().below === true) {
+        const answer = await load2(threadId, "below", signal);
+        if (answer === "stuck") incomplete = bottomless = true;
+        if (answer !== "more") break;
+      }
+      settled = true;
+    }
+    async function backDown(threadId, signal) {
+      if (!bottomless && scan().below === true) settled = false;
+      await settle(threadId, signal);
+    }
+    const jumped = () => {
+      const { rows, below } = scan();
+      return seen.size ? !rows.some((r4) => seen.has(r4.id)) : below === true;
+    };
+    async function older(threadId, signal) {
+      for (let attempt = 0; ; attempt++) {
+        if (jumped()) {
+          settled = false;
+          await settle(threadId, signal);
+          if (jumped() && scan().rows.length) return "more";
+        }
+        if (missed > 5) return "stuck";
+        if (!seen.size && scan().rows.length) return "more";
+        const ahead = scan().rows.findIndex((r4) => seen.has(r4.id)) > 0;
+        const answer = ahead ? "more" : await load2(threadId, "above", signal);
+        if (attempt >= 3 || !jumped()) return answer;
+      }
+    }
+    async function readRows(threadId, signal) {
+      const { rows } = scan();
+      const limit = rows.findIndex((r4) => seen.has(r4.id));
+      const owner = readThreadUsername() ?? readThreadTitle() ?? "";
+      const items = [];
+      const since = ctx.since?.() ?? null;
+      for (const row of (limit < 0 ? rows : rows.slice(0, limit)).reverse()) {
+        if (since !== null && oldest !== null && oldest <= since) break;
+        if (row.notice) {
+          seen.add(row.id);
+          continue;
+        }
+        const m5 = await draw(threadId, row, "end", signal);
+        if (m5 === "left") {
+          missed++;
+          break;
+        }
+        missed = 0;
+        seen.add(row.id);
+        counts.read++;
+        if (m5) readable = true;
+        if (m5?.time) oldest = oldest === null ? m5.time : Math.min(oldest, m5.time);
+        if (!m5 || m5.own === null) {
+          counts.unclear++;
+          if (!readable && counts.read >= 3) throw new IgApiError("drift", 0, "The messages can’t be read on the page");
+        } else if (m5.own && m5.fleeting) counts.hidden++;
+        else if (m5.own) {
+          counts.mine++;
+          items.push({
+            key: PAGE_KEY + row.id,
+            category: "dms",
+            threadId,
+            owner,
+            text: m5.text,
+            timestamp: m5.time,
+            url: `https://www.instagram.com/direct/t/${threadId}/`,
+            thumb: null,
+            kind: m5.kind
+          });
+        }
+      }
+      return items;
+    }
+    function cameBack(now = false) {
+      if (!unsent.size) return [];
+      const back = scan().rows.filter((r4) => unsent.has(r4.id));
+      for (const id2 of [...seenAgain.keys()]) if (!back.some((r4) => r4.id === id2)) seenAgain.delete(id2);
+      return back.flatMap((row) => {
+        const it = unsent.get(row.id);
+        const since = seenAgain.get(row.id) ?? Date.now();
+        seenAgain.set(row.id, since);
+        if (!now && Date.now() - since < PASSING) return [];
+        unsent.delete(row.id);
+        seenAgain.delete(row.id);
+        const entry = last.find((x5) => x5.id === row.id);
+        if (entry) entry.ok = false;
+        return [it];
+      });
+    }
+    function lookBack(now = false) {
+      for (const it of cameBack(now)) {
+        returned.push(it.key);
+        ctx.log("warn", "log.dmCameBack");
+      }
+    }
+    const outOfSight = () => {
+      const list = scan();
+      return list.above === true && !!above?.ids.length && !list.rows.some((r4) => above.ids.includes(r4.id));
+    };
+    async function settleLast(threadId, signal) {
+      await backDown(threadId, signal);
+      await sleep(Math.max(0, confirmedAt + LATE_REFUSAL - Date.now()), signal);
+      for (let i5 = 0; i5 < 4; i5++) {
+        await backDown(threadId, signal);
+        for (let pages = 0; outOfSight(); pages++) {
+          if (pages >= 40 || await load2(threadId, "above", signal) !== "more") above = null;
+        }
+        await waitFor(() => !scan().rows.some((r4) => unsent.has(r4.id)) || null, PASSING, signal);
+        if ((bottomless || scan().below !== true) && !outOfSight()) break;
+      }
+    }
+    function checkRefusals() {
+      const refused = last.filter((x5) => !x5.ok).length;
+      if (refused < (last.some((x5) => x5.ok) ? 5 : 3)) return;
+      ctx.log("error", "log.dmStopped", { n: refused });
+      throw new IgApiError("refused", 0, `${refused} refusals among the last ${last.length} messages`);
+    }
+    async function unsendItem(threadId, it, signal) {
+      const id2 = it.key.slice(PAGE_KEY.length);
+      if (it.threadId !== threadId || !it.key.startsWith(PAGE_KEY)) return "failed";
+      const find = () => scan().rows.find((r4) => r4.id === id2) ?? null;
+      let row = find();
+      let again = false;
+      while (!row) {
+        const answer = await load2(threadId, "above", signal);
+        row = find();
+        if (row || answer === "more") continue;
+        if (answer === "stuck") {
+          ctx.log("error", "log.dmNotFound");
+          throw new IgApiError("refused", 0, "The page no longer loads older messages");
+        }
+        if (scan().below === false) return "gone";
+        if (again || bottomless) return "failed";
+        again = true;
+        settled = false;
+        await settle(threadId, signal);
+        row = find();
+      }
+      const m5 = await draw(threadId, row, "center", signal);
+      if (m5 === "left" || !m5?.own) {
+        ctx.log("warn", "log.dmNotProven");
+        return "failed";
+      }
+      const { rows } = scan();
+      const place = rows.findIndex((r4) => r4.id === id2);
+      const outcome = await unsend(row, () => void stillOpen(threadId), signal);
+      if (outcome === "done") {
+        unsent.set(id2, it);
+        const time = it.timestamp ?? above?.time ?? Infinity;
+        if (!above || time <= above.time) above = { time, ids: rows.slice(Math.max(0, place - 5), place).map((r4) => r4.id) };
+        confirmedAt = Date.now();
+      }
+      last = [...last, { id: id2, ok: outcome === "done" }].slice(-WINDOW);
+      return outcome;
+    }
     return {
       batchSize: 1,
-      pace: 0.6,
+      pace: 1,
+      // Opening a menu, confirming and checking already take a few seconds, counted in the interval.
+      pacing: { ...DM_PACING, interval: (delay) => Math.max(2e3, delay * 0.7), floor: 2e3 },
+      listPace: 0.2,
       serverDates: false,
+      collectFirst: "clean",
+      rescan: true,
       async list(job, cursor, signal) {
-        const threadId = job.target.threadId;
-        if (!threadId || readLocation().threadId !== threadId) {
-          throw new IgApiError("fail", 0, "The conversation is no longer open");
+        const threadId = stillOpen(job.target.threadId);
+        await ready(threadId, signal);
+        if ((job.pass ?? 1) > 1) {
+          await settleLast(threadId, signal);
+          return { items: cameBack(true), cursor: null };
         }
-        const page = Number(cursor || 0);
-        if (page > 0) {
-          const more = await loadOlder(signal);
-          stale = more ? 0 : stale + 1;
+        const report = (complete2) => ctx.onListing?.({ ...counts, complete: complete2, source: "page" });
+        const finish = (items2) => {
+          report(!incomplete);
+          if (incomplete) ctx.log("warn", "log.dmIncomplete", { n: counts.read });
+          ctx.log("info", "log.dmRead", { ...counts });
+          return { items: items2, cursor: null };
+        };
+        if (cursor === "") {
+          counts = { read: 0, mine: 0, hidden: 0, unclear: 0 };
+          seen = /* @__PURE__ */ new Set();
+          oldest = null;
+          missed = 0;
+          incomplete = readable = settled = bottomless = false;
+          await settle(threadId, signal);
+        } else {
+          const answer = await older(threadId, signal);
+          if (answer === "stuck") incomplete = true;
+          if (answer !== "more") return finish([]);
         }
-        const rows = visibleOwnMessages().reverse();
-        const fresh = rows.filter((r4) => !r4.hasAttribute(ATTR));
-        const owner = readThreadUsername() ?? readThreadTitle() ?? "";
-        const items = rows.map((r4) => toItem(r4, threadId, owner));
-        const done = page > 0 && !fresh.length && stale >= 2;
-        return { items, cursor: done ? null : String(page + 1) };
+        const items = sentBefore(await readRows(threadId, signal), startLimit(job, ctx.clockGap?.() ?? 0));
+        const since = ctx.since?.() ?? null;
+        if (since !== null && oldest !== null && oldest <= since) return finish(items);
+        report(false);
+        return { items, cursor: String(Number(cursor || 0) + 1) };
       },
       async act(job, items, signal) {
-        if (readLocation().threadId !== job.target.threadId) throw new IgApiError("fail", 0, "The conversation is no longer open");
+        const threadId = stillOpen(job.target.threadId);
         const out = [];
         for (const it of items) {
-          const row = document.querySelector(`[${ATTR}="${CSS.escape(it.key)}"]`);
-          out.push(row ? await unsend(row, signal) : "gone");
-          await sleep(jitter(1e3, 2e3), signal);
+          await ready(threadId, signal);
+          await backDown(threadId, signal);
+          lookBack();
+          checkRefusals();
+          out.push(await unsendItem(threadId, it, signal));
         }
         return out;
+      },
+      async finish(signal) {
+        const [first2] = unsent.values();
+        if (!first2) return;
+        closing = true;
+        try {
+          await settleLast(first2.threadId, signal);
+        } catch (err2) {
+          ctx.log("warn", "log.dmUnchecked");
+          if (isAbortError(err2)) throw err2;
+        } finally {
+          closing = false;
+          lookBack(true);
+        }
+      },
+      returned() {
+        lookBack();
+        const back = returned;
+        returned = [];
+        return back;
       }
     };
   }
@@ -4617,9 +6168,14 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   }
   var csrfToken = () => readCookie("csrftoken");
   var sessionUserId = () => {
-    const id = readCookie("ds_user_id");
-    return id && /^\d+$/.test(id) ? id : null;
+    const id2 = readCookie("ds_user_id");
+    if (!id2 || !/^\d+$/.test(id2)) return null;
+    firstUserId ??= id2;
+    return id2;
   };
+  var firstUserId = null;
+  var pageOwner = null;
+  var pageAccountId = () => pageOwner ?? firstUserId;
   function wwwClaim() {
     try {
       return sessionStorage.getItem("www-claim-v2") || null;
@@ -4627,40 +6183,49 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       return null;
     }
   }
-  function pageRequire() {
+  function pageModule(name) {
     const req = window.require;
-    return typeof req === "function" ? req : null;
-  }
-  function fromModules() {
-    const req = pageRequire();
-    if (!req) return {};
-    const get = (name) => {
-      try {
-        return req(name);
-      } catch {
-        return null;
-      }
-    };
-    const out = {};
-    const dtsg = get("DTSGInitialData")?.token;
-    const lsd = get("LSD")?.token;
-    const bkv = get("WebBloksVersioningID")?.versioningID;
-    if (typeof dtsg === "string") out.dtsg = dtsg;
-    if (typeof lsd === "string") out.lsd = lsd;
-    if (typeof bkv === "string") out.bkv = bkv;
+    if (typeof req !== "function") return null;
     try {
-      const params = get("getAsyncParams")?.("POST");
-      if (params && typeof params === "object") {
-        const extra = {};
-        for (const [k4, v4] of Object.entries(params)) if (typeof v4 === "string" || typeof v4 === "number") extra[k4] = String(v4);
-        delete extra.fb_dtsg;
-        delete extra.lsd;
-        delete extra.jazoest;
-        out.extra = extra;
-      }
+      const known = req("__debug")?.modulesMap;
+      if (known && !(known instanceof Map ? known.has(name) : name in known)) return null;
+      return req(name) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  var str = (v4) => typeof v4 === "string" && v4 ? v4 : void 0;
+  function liveDtsg() {
+    try {
+      const token = str(pageModule("DTSG")?.getToken?.());
+      if (token) return token;
     } catch {
     }
-    return out;
+    return str(pageModule("DTSGInitialData")?.token);
+  }
+  function pageParams() {
+    try {
+      const params = pageModule("getAsyncParams")?.("POST");
+      if (!params || typeof params !== "object") return void 0;
+      const extra = {};
+      for (const [k4, v4] of Object.entries(params)) if (typeof v4 === "string" || typeof v4 === "number") extra[k4] = String(v4);
+      delete extra.fb_dtsg;
+      delete extra.lsd;
+      delete extra.jazoest;
+      return extra;
+    } catch {
+      return void 0;
+    }
+  }
+  function fromModules() {
+    const found = {
+      dtsg: liveDtsg(),
+      lsd: str(pageModule("LSD")?.token),
+      bkv: str(pageModule("WebBloksVersioningID")?.versioningID),
+      extra: pageParams()
+    };
+    for (const k4 of Object.keys(found)) if (found[k4] === void 0) delete found[k4];
+    return found;
   }
   function tokensFromHtml(html) {
     const out = {};
@@ -4696,9 +6261,138 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     })();
     return inflight;
   }
+  async function loadPage(path, signal, timeLimit = 2e4) {
+    const inner = new AbortController();
+    const abort = () => inner.abort();
+    if (signal?.aborted) abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, timeLimit);
+    try {
+      const resp = await nativeFetch(path, { credentials: "include", headers: { Accept: "text/html" }, signal: inner.signal });
+      return { resp, html: await resp.text() };
+    } catch (err2) {
+      if (signal?.aborted) throw new AbortedError();
+      throw new IgApiError("network", 0, `Network error: ${err2.message}`);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+  var pageTokens = null;
+  var refusedTokens = /* @__PURE__ */ new Set();
+  async function getGraphTokens(refused, signal) {
+    if (refused) refusedTokens.add(refused);
+    const live = fromModules();
+    const usable = (t5) => !!t5?.dtsg && !refusedTokens.has(t5.dtsg);
+    if (usable(live)) return live;
+    if (usable(pageTokens)) return pageTokens;
+    const { resp, html } = await loadPage("/your_activity/interactions/comments/", signal);
+    const found = tokensFromHtml(html);
+    if (!found.dtsg) throw new IgApiError(/\/accounts\/login/.test(resp.url) ? "login" : "drift", resp.status, "Page tokens not found");
+    refusedTokens.delete(found.dtsg);
+    return pageTokens = { ...live, lsd: found.lsd ?? live.lsd, dtsg: found.dtsg };
+  }
+  function pageDocument(name) {
+    for (const module of [`${name}$Parameters`, `${name}.graphql`]) {
+      const found = pageModule(module);
+      const params = found?.params ?? found?.default?.params;
+      const docId2 = String(params?.id ?? "");
+      if (!/^\d+$/.test(docId2)) continue;
+      const flags = {};
+      try {
+        for (const [key, provider] of Object.entries(params.providedVariables ?? {})) {
+          flags[key] = (provider?.get ?? provider?.default?.get)?.call(provider?.get ? provider : provider?.default);
+        }
+      } catch {
+        return { docId: docId2, flags: null };
+      }
+      return { docId: docId2, flags };
+    }
+    const id2 = pageModule(`${name}_instagramRelayOperation`);
+    const docId = String(id2?.default ?? id2 ?? "");
+    return /^\d+$/.test(docId) ? { docId, flags: null } : null;
+  }
+  var USERNAME = /^[A-Za-z0-9._]{1,30}$/;
+  function findViewer(root) {
+    const stack = [root];
+    while (stack.length) {
+      const value = stack.pop();
+      if (Array.isArray(value)) {
+        if (value[0] === "PolarisViewer" && Array.isArray(value[1]) && value[2] && typeof value[2] === "object") return value[2];
+        for (const x5 of value) if (x5 && typeof x5 === "object") stack.push(x5);
+      } else if (value && typeof value === "object") {
+        for (const x5 of Object.values(value)) if (x5 && typeof x5 === "object") stack.push(x5);
+      }
+    }
+    return null;
+  }
+  function readViewer(viewer) {
+    const data = viewer?.data;
+    const id2 = String(data?.id ?? viewer?.id ?? "");
+    if (!data || typeof data !== "object" || !/^\d+$/.test(id2)) return null;
+    const username = str(data.username);
+    const info = {
+      username: username && USERNAME.test(username) ? username : void 0,
+      full_name: str(data.full_name),
+      profile_pic_url: str(data.profile_pic_url_hd) ?? str(data.profile_pic_url)
+    };
+    return { id: id2, info };
+  }
+  function viewerInJson(json) {
+    if (!json.includes('"PolarisViewer"')) return null;
+    try {
+      return readViewer(findViewer(JSON.parse(json)));
+    } catch {
+      return null;
+    }
+  }
+  function viewerFromHtml(html, userId) {
+    for (const m5 of html.matchAll(/<script\b[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/g)) {
+      const found = viewerInJson(m5[1]);
+      if (found?.id === userId) return found.info;
+    }
+    return null;
+  }
+  function viewerFromNavigation() {
+    for (const link of document.querySelectorAll("a[href]")) {
+      const name = /^\/([A-Za-z0-9._]{1,30})\/$/.exec(link.getAttribute("href") ?? "")?.[1];
+      if (!name) continue;
+      const pictures = link.querySelectorAll("img");
+      if (pictures.length !== 1 || !pictures[0].alt.includes(name) || link.closest('[role="dialog"], main, article')) continue;
+      let bar = link.parentElement;
+      while (bar && !(bar.querySelector('a[href="/"]') && bar.querySelector('a[href^="/direct/"]'))) bar = bar.parentElement;
+      if (!bar || bar.querySelector("main, article")) continue;
+      return { username: name, profile_pic_url: pictures[0].currentSrc || pictures[0].src || void 0 };
+    }
+    return null;
+  }
+  function pageViewer(userId) {
+    const found = {};
+    const add = (more) => {
+      for (const k4 of ["username", "full_name", "profile_pic_url"]) found[k4] ??= more[k4];
+    };
+    const addViewer = (viewer) => {
+      if (!viewer) return;
+      pageOwner ??= viewer.id;
+      if (viewer.id === userId) add(viewer.info);
+    };
+    const complete2 = () => !!(found.username && found.profile_pic_url);
+    for (const script of document.querySelectorAll('script[type="application/json"]')) {
+      addViewer(viewerInJson(script.textContent ?? ""));
+      if (complete2()) return found;
+    }
+    addViewer(readViewer(pageModule("PolarisViewer")));
+    if (complete2() || pageAccountId() !== userId) return found;
+    const nav = viewerFromNavigation();
+    if (nav && (!found.username || found.username === nav.username)) add(nav);
+    return found;
+  }
+  async function fetchViewer(userId, signal) {
+    return viewerFromHtml((await loadPage("/", signal, 8e3)).html, userId);
+  }
 
   // src/ui/constants.ts
-  var VERSION = true ? "1.0.1" : "dev";
+  var VERSION = true ? "1.1.0" : "dev";
   var APP_NAME = "Uninstagram";
   var AUTHOR = "FroZn";
   var BRAND = `${APP_NAME} by ${AUTHOR}`;
@@ -4740,7 +6434,35 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   }
   var accountName = (me) => !me ? "—" : me.username ? `@${me.username}` : `ID ${me.pk}`;
   var safeLink = (url) => url && /^https:\/\/(?:www\.)?instagram\.com\//i.test(url) ? url : null;
-  var safeImage = (url) => url && /^https:\/\/[^/]*(?:cdninstagram\.com|fbcdn\.net)\//i.test(url) ? url : null;
+  var REASONS = [
+    [/conversation is no longer open$/, "why.closed"],
+    [/^(\d+) refusals/, "why.refusals"],
+    [/no longer loads older messages$/, "why.stuck"],
+    [/^No conversation selected$/, "why.noThread"],
+    [/^The follows must be cleaned first$/, "why.followsFirst"]
+  ];
+  function jobError(error) {
+    const [, kind, detail] = /^(network|server|drift|refused|rate|forbidden|notfound|fail): ([\s\S]*)$/.exec(error) ?? [];
+    if (!kind) return truncate(error, 160);
+    for (const [re, key] of REASONS) {
+      const found = re.exec(detail);
+      if (found) return `${t4(`error.${kind}`)} (${t4(key, { n: found[1] ?? "" })})`;
+    }
+    return `${t4(`error.${kind}`)} (${truncate(detail, 140)})`;
+  }
+  function shortfall(stats, jobs) {
+    if (jobs.some((j3) => j3.partial)) return t4("run.partial");
+    return stats.failed && !stats.done && !stats.matched ? t4("run.nothingDone", { n: fmt(stats.failed) }) : null;
+  }
+  function safeImage(url) {
+    if (!url) return null;
+    try {
+      const { protocol, hostname } = new URL(url);
+      return protocol === "https:" && /\.(?:cdninstagram\.com|fbcdn\.net)$/i.test(hostname) ? url : null;
+    } catch {
+      return null;
+    }
+  }
 
   // src/ui/state.ts
   var SPEED_PRESETS = {
@@ -4774,6 +6496,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   var settings = y3(defaultSettings);
   var filter = y3(defaultUiFilter());
   var updateSettings = (patch) => settings.value = { ...settings.value, ...patch };
+  var resetSettings = () => settings.value = { ...defaultSettings, auto: settings.peek().auto };
   var updateFilter = (patch) => filter.value = { ...filter.value, ...patch };
   function activeFilterCount(f5) {
     return [
@@ -4826,7 +6549,9 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     postAction: y3("archive")
   };
   var presets = y3([]);
+  var storedPresets = () => load("presets", presets.peek());
   var rules = y3([]);
+  var storedRules = () => load("rules", rules.peek()).map((r4) => r4.account || !r4.enabled ? r4 : { ...r4, enabled: false, pausedByUpdate: true });
   var ig = {
     state: y3("detecting"),
     me: y3(null),
@@ -4851,6 +6576,14 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
         }, 150);
       }
     }
+    /** Removes the most recent entry that matches. */
+    drop(match) {
+      let at = this.items.length - 1;
+      while (at >= 0 && !match(this.items[at])) at--;
+      if (at < 0) return;
+      this.items.splice(at, 1);
+      this.version.value++;
+    }
     clear() {
       this.items = [];
       this.version.value++;
@@ -4859,20 +6592,49 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   var run = {
     status: y3("idle"),
     kind: y3("delete"),
-    /** Name of the automatic rule behind the current/last run. */
-    ruleName: y3(null),
+    /** The automatic rule behind the current/last run. */
+    rule: y3(null),
+    /** The user's last cleanup. Kept apart: a rule may start right after it. */
+    last: y3(null),
+    /** While a rule runs, or after it: show it in place of the user's last cleanup. */
+    showRule: y3(false),
+    /** Another Instagram tab is cleaning. */
+    elsewhere: y3(false),
     stats: y3(CleanEngine.emptyStats()),
     jobs: y3([]),
+    /** Direct messages are read and cleaned through the open page: the conversation must stay open. */
+    onScreen: y3(false),
     recent: new ListStore(40)
   };
   var logs = new ListStore(3e3);
   var archive = new ListStore();
+  var recordId = (r4) => `${r4.category}:${r4.key}`;
+  var isTicked = (r4, ticks = preview.ticks.value) => ticks.all !== ticks.except.has(recordId(r4));
   var preview = {
     results: new ListStore(),
-    /** Keys the user unticked; everything else is selected. */
-    excluded: y3(/* @__PURE__ */ new Set())
+    /** Everything is ticked but the exceptions, or nothing is but them: also decides for what is found later. */
+    ticks: y3({ all: true, except: /* @__PURE__ */ new Set() }),
+    /** How the preview ended. Kept apart: an automatic rule may run while its results are on screen. */
+    outcome: y3(null),
+    /** Username in the data export the results come from. */
+    exportOf: null,
+    /** What was read of the conversation, when the preview has messages. */
+    dms: y3(null),
+    /** Account the results belong to. */
+    account: null
   };
-  var savedSession = y3(null);
+  var sessions = y3({});
+  var savedSession = O3(() => sessions.value[ig.me.value?.pk ?? ""] ?? null);
+  var storedSessions = () => load("sessions", {});
+  var reloadSessions = () => sessions.value = storedSessions();
+  function saveSession(account, snapshot) {
+    const all = { ...storedSessions() };
+    if (snapshot) all[account] = snapshot;
+    else delete all[account];
+    if (!save("sessions", all, true)) return false;
+    sessions.value = all;
+    return true;
+  }
   var pkg = {
     data: y3(null),
     loading: y3(false),
@@ -4889,17 +6651,22 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     ui.filtersOpen.value = load("filtersOpen", true);
     target.categories.value = load("categories", ["comments"]);
     target.postAction.value = load("postAction", "archive");
-    presets.value = load("presets", []);
-    rules.value = load("rules", []);
-    savedSession.value = load("session", null);
-    x3(() => save("settings", settings.value));
-    x3(() => save("filter", filter.value));
-    x3(() => save("tab", ui.tab.value));
-    x3(() => save("filtersOpen", ui.filtersOpen.value));
-    x3(() => save("categories", target.categories.value));
-    x3(() => save("postAction", target.postAction.value));
-    x3(() => save("presets", presets.value));
-    x3(() => save("rules", rules.value));
+    presets.value = storedPresets();
+    rules.value = storedRules();
+    reloadSessions();
+    remove("session");
+    x3(() => void save("settings", settings.value));
+    x3(() => void save("filter", filter.value));
+    x3(() => void save("tab", ui.tab.value));
+    x3(() => void save("filtersOpen", ui.filtersOpen.value));
+    x3(() => void save("categories", target.categories.value));
+    x3(() => void save("postAction", target.postAction.value));
+    x3(() => void save("presets", presets.value));
+    x3(() => void save("rules", rules.value));
+    onStored("presets", () => presets.value = storedPresets());
+    onStored("sessions", reloadSessions);
+    onStored("settings", () => settings.value = { ...defaultSettings, ...load("settings", defaultSettings) });
+    onStored("rules", () => rules.value = storedRules());
     x3(() => {
       const lang = settings.value.lang;
       currentLang.value = lang === "auto" ? detectLang() : lang;
@@ -4912,36 +6679,78 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     getCsrf: csrfToken,
     getClaim: wwwClaim,
     getBloksTokens,
-    fetch: nativeFetch
+    getGraphTokens,
+    pageDocument,
+    fetch: nativeFetch,
+    gate: () => engine.isActive ? engine.checkpoint() : Promise.resolve()
   });
   var logId = 0;
   function log(level, key, params, sensitive = false) {
     logs.push({ id: ++logId, time: Date.now(), level, key, params, sensitive });
   }
   var toastId = 0;
-  function toast(kind, key, params) {
-    const id = ++toastId;
-    toasts.value = [...toasts.value, { id, kind, text: t4(key, params) }].slice(-4);
-    setTimeout(() => dismissToast(id), 4500);
+  var toast = (kind, key, params) => toastText(kind, t4(key, params));
+  function toastText(kind, text2) {
+    const id2 = ++toastId;
+    toasts.value = [...toasts.value, { id: id2, kind, text: text2 }].slice(-4);
+    setTimeout(() => dismissToast(id2), 4500);
   }
-  var dismissToast = (id) => toasts.value = toasts.value.filter((x5) => x5.id !== id);
+  var dismissToast = (id2) => toasts.value = toasts.value.filter((x5) => x5.id !== id2);
   var lastOptions = null;
   var runFilter = defaultFilter();
   var runOldestFirst = false;
+  var runAccount = null;
+  function checkAccount() {
+    const id2 = sessionUserId();
+    if (!runAccount || id2 === runAccount) return;
+    throw id2 ? new IgApiError("account", 401, "Another account is logged in") : new IgApiError("login", 401, "Logged out");
+  }
   var drivers = createDrivers({
     api,
-    meId: () => ig.me.peek()?.pk ?? sessionUserId(),
+    // Not what the window shows: it takes a few seconds to notice a change of account.
+    meId: () => runAccount,
     filter: () => runFilter,
     oldestFirst: () => runOldestFirst,
     log: (level, key, params) => log(level, key, params),
-    dms: () => createDmDriver()
+    dms: () => createDmDriver({
+      api,
+      meId: sessionUserId,
+      pageAccount: pageAccountId,
+      gate: () => engine.checkpoint(),
+      filter: () => runFilter,
+      log: (level, key, params) => log(level, key, params),
+      onThread: (job, thread) => {
+        mergeAccount(thread.viewerId, thread.viewer);
+        if (!thread.title) return;
+        job.target.label = t4("target.dmWith", { name: thread.title });
+        if (ig.location.peek().threadId === thread.key) ig.threadTitle.value = thread.title;
+      },
+      onListing: (job, listing) => {
+        job.partial = !listing.complete;
+        if (lastKind === "preview") preview.dms.value = listing;
+      },
+      onScreen: () => r3(() => {
+        run.onScreen.value = true;
+        if (lastKind === "preview") preview.dms.value = { read: 0, mine: 0, hidden: 0, unclear: 0, complete: false, source: "page" };
+      }),
+      pageDriver: (job, hooks) => {
+        if (!job.target.threadId || readLocation().threadId !== job.target.threadId) return null;
+        return createPageDmDriver(hooks);
+      }
+    })
   });
   var engine = new CleanEngine(drivers, {
     onLog: (level, key, params) => log(level, key, params),
     onUpdate: () => scheduleSync(),
     onRecord: (rec) => onRecord(rec),
+    onReturned: (key, job) => {
+      const same2 = (r4) => r4.status === "done" && r4.key === key && r4.category === job.target.category;
+      archive.drop(same2);
+      run.recent.drop(same2);
+    },
     onCheckpoint: () => schedulePersist()
   }, {
+    guard: checkAccount,
     bindApiHooks: (hooks) => {
       api.hooks = hooks && {
         onRateLimit: (info) => hooks.onRateLimit(info.waitMs),
@@ -4989,7 +6798,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const adaptive = settings.value.adaptive;
     if (engine.isActive) engine.updateSpeed(listDelay, actionDelay, adaptive);
   });
-  var LOOKUP_TIMEOUT = 15e3;
+  var LOOKUP_TIMEOUT = 2e4;
   var lookup = null;
   var refusedId = null;
   var signedOut = () => r3(() => {
@@ -4997,76 +6806,139 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     ig.state.value = "missing";
   });
   async function refreshAccount(force = false) {
-    const id = sessionUserId();
-    if (!id) {
+    const id2 = sessionUserId();
+    if (!id2) {
       lookup?.abort();
       lookup = refusedId = null;
       signedOut();
       return false;
     }
     if (!force) {
-      if (id === refusedId) return false;
-      if (ig.me.value?.pk === id && ig.state.value === "ok") return true;
+      if (id2 === refusedId) return false;
+      if (ig.me.value?.pk === id2 && ig.state.value === "ok") return true;
     }
     refusedId = null;
     r3(() => {
-      if (ig.me.value?.pk !== id) ig.me.value = { pk: id, username: "" };
+      if (ig.me.value?.pk !== id2) ig.me.value = { pk: id2, username: "" };
       ig.state.value = "ok";
     });
     lookup?.abort();
     const current = lookup = new AbortController();
     const timer = setTimeout(() => current.abort(), LOOKUP_TIMEOUT);
+    const reasons = [];
+    const complete2 = () => !!(ig.me.value?.username && ig.me.value.profile_pic_url);
     try {
-      const me = await api.ownAccount(id, current.signal);
-      if (lookup === current) ig.me.value = me;
+      mergeAccount(id2, pageViewer(id2));
+      for (let i5 = 0; i5 < 8 && !complete2(); i5++) {
+        await sleep(500, current.signal);
+        mergeAccount(id2, pageViewer(id2));
+      }
+      if (!complete2()) {
+        reasons.push("page");
+        const found = await fetchViewer(id2, current.signal).catch((err2) => {
+          if (isAbortError(err2)) throw err2;
+          reasons.push(err2.message);
+          return null;
+        });
+        if (lookup === current && found) mergeAccount(id2, found);
+      }
+      if (!ig.me.value?.username) {
+        const found = await api.accountFormName(id2, current.signal);
+        if (lookup === current) mergeAccount(id2, found);
+      }
     } catch (err2) {
       if (lookup === current && err2 instanceof IgApiError && err2.kind === "login" && (err2.body || err2.status === 401)) {
         lookup = null;
-        refusedId = id;
+        refusedId = id2;
         signedOut();
         return false;
       }
-      if (lookup === current) log("debug", "log.noAccountName", { reason: err2.message });
+      reasons.push(err2.message);
     } finally {
       clearTimeout(timer);
     }
     if (lookup !== current) return ig.state.value === "ok";
     lookup = null;
-    const name = ig.me.value?.username;
-    log("success", "log.loggedIn", { name: name ? `@${name}` : `ID ${id}` });
+    const me = ig.me.value;
+    if (!me?.username) log("debug", "log.noAccountName", { reason: reasons.join(", ") });
+    else if (!me.profile_pic_url) log("debug", "log.noAccountPicture", { reason: reasons.join(", ") });
+    log("success", "log.loggedIn", { name: me?.username ? `@${me.username}` : `ID ${id2}` });
     return true;
   }
+  function mergeAccount(id2, found) {
+    const me = ig.me.peek();
+    if (me?.pk !== id2) return;
+    const next = {
+      ...me,
+      username: found.username || me.username,
+      full_name: found.full_name || me.full_name,
+      profile_pic_url: safeImage(found.profile_pic_url) ?? me.profile_pic_url
+    };
+    if (next.username !== me.username || next.full_name !== me.full_name || next.profile_pic_url !== me.profile_pic_url) ig.me.value = next;
+  }
+  var STALE_TITLE = 5e3;
+  var formerTitle = null;
+  var movedAt = 0;
+  function followPage() {
+    const loc = readLocation();
+    if (loc.path !== ig.location.peek().path) {
+      formerTitle = ig.threadTitle.peek() ?? formerTitle;
+      movedAt = Date.now();
+      r3(() => {
+        ig.location.value = loc;
+        ig.threadTitle.value = null;
+      });
+    }
+    if (!loc.threadId) return;
+    const title = readThreadTitle();
+    if (!title || title === formerTitle && Date.now() - movedAt < STALE_TITLE) return;
+    ig.threadTitle.value = title;
+  }
   function initInstagram() {
-    watchLocation((loc) => {
-      ig.location.value = loc;
-      ig.threadTitle.value = null;
-      if (loc.threadId) {
-        let tries = 0;
-        const read = () => {
-          const title = readThreadTitle();
-          if (title) ig.threadTitle.value = title;
-          else if (++tries < 10 && ig.location.peek().threadId === loc.threadId) setTimeout(read, 600);
-        };
-        setTimeout(read, 400);
-      }
-    });
+    followPage();
+    setInterval(followPage, 700);
     void refreshAccount();
+    x3(() => {
+      if (savedSession.value) void lookElsewhere();
+    });
     setInterval(() => {
-      const id = sessionUserId();
+      const id2 = sessionUserId();
       const known = ig.me.peek()?.pk ?? null;
-      if (id !== known || id && ig.state.peek() !== "ok") void refreshAccount();
+      if (id2 !== known || id2 && ig.state.peek() !== "ok") void refreshAccount();
+      if (savedSession.peek()) void lookElsewhere();
     }, 4e3);
+  }
+  var LOCK_NAME = "uninstagram-auto";
+  var webLocks = () => globalThis.navigator?.locks;
+  async function alone(work) {
+    const locks = webLocks();
+    let asked = false;
+    if (locks) {
+      try {
+        return await locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => {
+          asked = true;
+          if (lock) await work();
+          return !!lock;
+        });
+      } catch (err2) {
+        if (asked) throw err2;
+      }
+    }
+    await work();
+    return true;
+  }
+  async function lookElsewhere() {
+    const held = await webLocks()?.query?.().then((all) => all.held ?? [], () => []) ?? [];
+    run.elsewhere.value = !engine.isActive && held.some((l4) => l4.name === LOCK_NAME);
   }
   function buildFilter(f5 = filter.value) {
     if (compileRegex(f5.pattern).error) return { error: "toast.badRegex" };
     const { keepText, onlyText, olderThanDays, oldestFirst, ...rest } = f5;
+    const keep = readAccounts(keepText);
+    const only = readAccounts(onlyText);
+    if (keep.unreadable.length || only.unreadable.length) return { error: "toast.badAccounts" };
     const beforeDate = olderThanDays ? daysAgoLocal(olderThanDays) : rest.beforeDate;
-    const keepAccounts = parseAccounts(keepText);
-    const me = ig.me.peek()?.username;
-    return {
-      filter: { ...rest, beforeDate, keepAccounts: me ? keepAccounts.filter((a5) => a5 !== me.toLowerCase()) : keepAccounts, onlyAccounts: parseAccounts(onlyText) },
-      oldestFirst
-    };
+    return { filter: { ...rest, beforeDate, keepAccounts: keep.names, onlyAccounts: only.names }, oldestFirst };
   }
   var ORDER = ["comments", "likes", "dms", "posts", "saved", "following", "followers"];
   function targetFor(category, postAction) {
@@ -5110,11 +6982,11 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       categories: [...target.categories.peek()],
       postAction: target.postAction.peek()
     };
-    presets.value = [...presets.peek().filter((p5) => p5.name !== clean), preset];
+    presets.value = [...storedPresets().filter((p5) => p5.name !== clean), preset];
     toast("success", "presets.saved", { name: clean });
   }
-  function applyPreset(id) {
-    const p5 = presets.peek().find((x5) => x5.id === id);
+  function applyPreset(id2) {
+    const p5 = presets.peek().find((x5) => x5.id === id2);
     if (!p5 || engine.isActive) return;
     r3(() => {
       filter.value = { ...defaultUiFilter(), ...p5.filter };
@@ -5123,15 +6995,36 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     });
     toast("info", "presets.applied", { name: p5.name });
   }
-  var deletePreset = (id) => presets.value = presets.peek().filter((p5) => p5.id !== id);
+  var deletePreset = (id2) => presets.value = storedPresets().filter((p5) => p5.id !== id2);
   var TYPE_TO_CONFIRM_ABOVE = 500;
-  function confirmDeletion(targets) {
+  var foreignExport = (owner) => {
+    const me = ig.me.peek()?.username;
+    return owner && owner.toLowerCase() !== me?.toLowerCase() ? { owner, sure: !!me } : void 0;
+  };
+  var jobsLeft = (snap) => snap?.jobs.filter((j3) => j3.status !== "done" && j3.status !== "skipped") ?? [];
+  var UNDATED = ["saved", "following", "followers"];
+  var relisted = (snap) => jobsLeft(snap).filter((j3) => UNDATED.includes(j3.target.category) && !j3.target.items).map((j3) => j3.target.label);
+  async function confirmDeletion(targets, { exportOf, relists = [] } = {}) {
+    await lookElsewhere();
+    if (run.elsewhere.peek()) {
+      toast("warn", "toast.busyElsewhere");
+      return false;
+    }
+    const forgets = !relists.length && targets.some((x5) => x5.category !== "dms") ? jobsLeft(savedSession.peek()).length : 0;
+    if (!settings.peek().confirm && !exportOf && !relists.length) {
+      if (forgets) toast("warn", "session.forgotten");
+      return true;
+    }
     const known = targets.every((x5) => x5.items);
     return new Promise((resolve) => {
       confirmDialog.value = {
-        categories: targets.map((x5) => x5.category),
+        categories: [...new Set(targets.map((x5) => x5.category))],
+        conversations: targets.filter((x5) => x5.category === "dms").map((x5) => x5.label),
         count: known ? targets.reduce((n3, x5) => n3 + (x5.items?.length ?? 0), 0) : null,
         postAction: targets.find((x5) => x5.category === "posts")?.postAction ?? "archive",
+        exportOf,
+        forgets,
+        relists,
         resolve: (ok) => {
           confirmDialog.value = null;
           resolve(ok);
@@ -5141,50 +7034,127 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   }
   var jobSeq = 0;
   var lastKind = "delete";
-  async function runJobs(targets, kind, options, oldestFirst, existing) {
-    const jobs = existing ?? targets.map((target2) => createJob(target2, `job-${++jobSeq}`));
+  var newJobId = () => `job-${++jobSeq}`;
+  function readyAccount() {
+    const id2 = sessionUserId();
+    if (!id2 || ig.state.peek() !== "ok") {
+      toast("error", "toast.noAccount");
+      return null;
+    }
+    if (ig.me.peek()?.pk === id2) return id2;
+    accountChanged();
+    return null;
+  }
+  function accountChanged() {
+    toast("warn", "toast.accountChanged");
+    void refreshAccount();
+  }
+  async function runJobs(request) {
+    let result = "busy";
+    await alone(async () => {
+      if (!engine.isActive) result = await carryOut(request) ? "ran" : "refused";
+    });
+    return result;
+  }
+  async function runNow(request) {
+    if (await runJobs(request) === "busy") toast("warn", "toast.busyElsewhere");
+  }
+  async function carryOut({ targets, kind, options, oldestFirst, account, dropped = 0, exportOf = null, rule, claim, ...request }) {
+    if (sessionUserId() !== account) {
+      accountChanged();
+      return false;
+    }
+    if (claim && !claim()) return false;
+    const jobs = request.jobs ?? targets.map((target2) => createJob(target2, newJobId()));
+    runAccount = account;
     lastOptions = options;
     lastKind = kind;
     runFilter = options.filter;
     runOldestFirst = oldestFirst;
+    droppedBefore = dropped;
+    savedRoom = MAX_SAVED_ITEMS;
+    namesEach = NAMES;
+    shortTexts = false;
+    let running;
     r3(() => {
       run.kind.value = kind;
+      run.rule.value = rule ?? null;
+      run.showRule.value = false;
+      run.onScreen.value = false;
       run.recent.clear();
       if (kind === "preview") {
+        preview.account = account;
         preview.results.clear();
-        preview.excluded.value = /* @__PURE__ */ new Set();
+        preview.ticks.value = { all: true, except: /* @__PURE__ */ new Set() };
+        preview.dms.value = null;
+        preview.outcome.value = null;
+        preview.exportOf = exportOf;
       }
       if (kind !== "auto") {
-        run.ruleName.value = null;
         ui.tab.value = "wipe";
         ui.wipeView.value = kind === "preview" ? "results" : "run";
       }
-      if (kind === "delete") savedSession.value = null;
+      running = engine.run(jobs, options);
+      syncNow();
     });
-    await engine.run(jobs, options);
+    await running;
     syncNow();
-    if (kind === "delete") persistSession(true);
+    const { haltReason } = engine.stats;
+    if ((haltReason === "blocked" || haltReason === "checkpoint") && settings.peek().auto) {
+      updateSettings({ auto: false });
+      if (rules.peek().some((r4) => r4.enabled)) {
+        log("warn", "log.rulesOff");
+        toast("warn", "auto.switchedOff");
+      }
+    }
+    if (kind === "preview") {
+      preview.outcome.value = {
+        failed: engine.jobs.filter((j3) => j3.status === "failed").map((j3) => ({ ...j3 })),
+        halted: engine.stats.haltReason,
+        stopped: cutShort(engine.jobs)
+      };
+    }
+    if (kind === "delete") {
+      clearTimeout(persistTimer);
+      persistTimer = 0;
+      persistSession(true);
+      run.last.value = { jobs: engine.jobs.map((j3) => ({ ...j3 })), stats: { ...engine.stats }, recent: [...run.recent.items] };
+    }
     if (kind !== "auto") announceEnd(kind);
-    if (engine.stats.haltReason) toast("error", `halt.${engine.stats.haltReason}`);
+    return true;
+  }
+  function runProblem() {
+    const { haltReason } = engine.stats;
+    if (haltReason) return t4(`halt.${haltReason}`);
+    const failed = engine.jobs.find((j3) => j3.status === "failed");
+    if (failed) return `${failed.target.label} : ${jobError(failed.error ?? "")}`;
+    return cutShort(engine.jobs) ? null : shortfall(engine.stats, engine.jobs);
   }
   function announceEnd(kind) {
     const s5 = engine.stats;
-    const s22 = settings.value;
-    const [title, body] = kind === "delete" ? [t4("run.finishedTitle"), t4("run.finishedBody", { done: s5.done, failed: s5.failed })] : [t4("run.previewTitle"), t4("run.previewBody", { n: s5.matched })];
-    if (s22.sound) playChime();
-    if (s22.notify) desktopNotify(`${APP_NAME} — ${title}`, body);
+    const { sound, notify } = settings.peek();
+    const problem = runProblem();
+    const counted = kind === "delete" ? t4("run.finishedBody", { done: s5.done, failed: s5.failed }) : t4("run.previewBody", { n: s5.matched });
+    const nothing = kind === "preview" && !s5.matched;
+    const stopped = cutShort(engine.jobs);
+    const title = s5.haltReason ? problem : problem ? t4(kind === "delete" ? "run.incompleteTitle" : nothing ? "run.previewFailed" : "run.previewIncomplete") : stopped ? t4(kind === "delete" ? "run.stoppedTitle" : "run.previewStopped") : t4(kind === "delete" ? "run.finishedTitle" : "run.previewTitle");
+    if (problem) toastText("error", title);
+    else if (sound && !stopped) playChime();
+    if (notify) desktopNotify(`${APP_NAME} — ${title}`, [problem !== title && problem, !nothing || !problem ? counted : ""].filter(Boolean).join("\n"));
   }
   async function startClean(kind) {
     if (engine.isActive) return toast("warn", "toast.busy");
-    if (ig.state.value !== "ok") return toast("error", "toast.noAccount");
+    const account = readyAccount();
+    if (!account) return;
     const built = buildFilter();
     if ("error" in built) return toast("error", built.error);
+    followPage();
     const targets = buildTargets();
     if (!targets.length) {
       return toast("warn", target.categories.value.includes("dms") ? "toast.openConversation" : "toast.noTarget");
     }
-    if (kind === "delete" && settings.value.confirm && !await confirmDeletion(targets)) return;
-    await runJobs(targets, kind, engineOptions(built, kind === "preview"), built.oldestFirst);
+    if (kind === "delete" && !await confirmDeletion(targets)) return;
+    await runNow({ targets, kind, options: engineOptions(built, kind === "preview"), oldestFirst: built.oldestFirst, account });
   }
   function recordToItem(r4) {
     return {
@@ -5192,6 +7162,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       category: r4.category,
       mediaId: r4.mediaId,
       userId: r4.userId,
+      threadId: r4.threadId,
       text: r4.text,
       owner: r4.owner,
       timestamp: r4.timestamp ? Date.parse(r4.timestamp) : null,
@@ -5202,27 +7173,35 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   }
   async function deletePreviewSelection() {
     if (engine.isActive) return toast("warn", "toast.busy");
-    const excluded = preview.excluded.value;
-    const chosen = preview.results.items.filter((r4) => !excluded.has(r4.key));
+    const account = readyAccount();
+    if (!account) return;
+    if (preview.account !== account) return toast("warn", "toast.otherPreview");
+    const ticks = preview.ticks.peek();
+    const chosen = preview.results.items.filter((r4) => isTicked(r4, ticks));
     if (!chosen.length) return toast("warn", "toast.nothingSelected");
     const built = buildFilter();
     if ("error" in built) return toast("error", built.error);
     const byCategory = /* @__PURE__ */ new Map();
     for (const r4 of chosen) byCategory.set(r4.category, [...byCategory.get(r4.category) ?? [], r4]);
     const postAction = target.postAction.peek();
-    const targets = ORDER.filter((c4) => byCategory.has(c4)).map((c4) => ({
-      ...targetFor(c4, postAction) ?? { category: c4, label: categoryLabel(c4) },
-      items: byCategory.get(c4).map(recordToItem),
-      verify: true
-    }));
-    if (settings.value.confirm && !await confirmDeletion(targets)) return;
-    await runJobs(targets, "delete", engineOptions(built, false), built.oldestFirst);
+    const targets = ORDER.filter((c4) => byCategory.has(c4)).flatMap((c4) => {
+      const items = byCategory.get(c4);
+      if (c4 !== "dms") return [{ ...targetFor(c4, postAction) ?? { category: c4, label: categoryLabel(c4) }, items: items.map(recordToItem), verify: true, chosen: true }];
+      return [...new Set(items.map((r4) => r4.threadId))].map((threadId) => {
+        const own = items.filter((r4) => r4.threadId === threadId);
+        return { category: c4, label: own[0].where, threadId, items: own.map(recordToItem), verify: true, chosen: true };
+      });
+    });
+    if (!await confirmDeletion(targets, { exportOf: foreignExport(preview.exportOf) })) return;
+    await runNow({ targets, kind: "delete", options: engineOptions(built, false), oldestFirst: built.oldestFirst, account });
   }
-  var toggleExcluded = (key) => {
-    const next = new Set(preview.excluded.value);
-    if (!next.delete(key)) next.add(key);
-    preview.excluded.value = next;
+  var toggleTick = (r4) => {
+    const { all, except } = preview.ticks.peek();
+    const next = new Set(except);
+    if (!next.delete(recordId(r4))) next.add(recordId(r4));
+    preview.ticks.value = { all, except: next };
   };
+  var tickAll = (all) => preview.ticks.value = { all, except: /* @__PURE__ */ new Set() };
   async function loadPackage(files) {
     if (!files.length) return;
     r3(() => {
@@ -5258,7 +7237,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const data = pkg.data.value;
     const built = buildFilter();
     if (!data || "error" in built) return null;
-    const match = createMatcher(built.filter, { serverDates: false });
+    const match = createMatcher(built.filter, { serverDates: false, needFlags: true });
     return {
       likes: data.likes.filter((i5) => match(i5) === null),
       saved: data.saved.filter((i5) => match(i5) === null),
@@ -5268,7 +7247,8 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   var SECTION_CATEGORY = { likes: "likes", saved: "saved", following: "following" };
   async function startPackageClean(kind) {
     if (engine.isActive) return toast("warn", "toast.busy");
-    if (ig.state.value !== "ok") return toast("error", "toast.noAccount");
+    const account = readyAccount();
+    if (!account) return;
     const built = buildFilter();
     if ("error" in built) return toast("error", built.error);
     const matches = packageMatches();
@@ -5277,14 +7257,21 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     for (const section of ["likes", "saved", "following"]) {
       if (!pkg.sections.value.has(section) || !matches[section].length) continue;
       const category = SECTION_CATEGORY[section];
-      targets.push({ category, label: `${categoryLabel(category)} (${t4("pkg.fromExport")})`, items: matches[section] });
+      targets.push({ category, label: `${categoryLabel(category)} (${t4("pkg.fromExport")})`, items: matches[section], chosen: true });
     }
     if (!targets.length) return toast("warn", "toast.nothingSelected");
-    if (kind === "delete" && settings.value.confirm && !await confirmDeletion(targets)) return;
-    await runJobs(targets, kind, engineOptions(built, kind === "preview"), built.oldestFirst);
+    const exportOf = pkg.data.peek()?.username ?? null;
+    if (kind === "delete" && !await confirmDeletion(targets, { exportOf: foreignExport(exportOf) })) return;
+    await runNow({ targets, kind, options: engineOptions(built, kind === "preview"), oldestFirst: built.oldestFirst, account, exportOf });
   }
   var MAX_SAVED_ITEMS = 5e3;
+  var MIN_SAVED_ITEMS = 50;
   var persistTimer = 0;
+  var droppedBefore = 0;
+  var savedRoom = MAX_SAVED_ITEMS;
+  var NAMES = 4;
+  var namesEach = NAMES;
+  var shortTexts = false;
   function schedulePersist() {
     if (persistTimer || lastKind !== "delete") return;
     persistTimer = window.setTimeout(() => {
@@ -5292,50 +7279,113 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       persistSession(false);
     }, 2500);
   }
+  var unchecked = (j3) => [...j3.cleaned ?? j3.toCheck ?? []];
+  var isFinished = (j3) => j3.status === "done" || j3.status === "skipped" || !!j3.target.items && (j3.pass ?? 1) > 1 && !unchecked(j3).length;
+  var slim = (it) => ({ ...it, thumb: null, text: shortTexts ? truncate(it.text, 200) : it.text });
+  function remaining(lasting, budget) {
+    let dropped = droppedBefore;
+    let unverified = 0;
+    const jobs = [];
+    for (const job of lasting) {
+      const j3 = { ...job, cursor: void 0, pass: void 0, cleaned: void 0, toCheck: void 0 };
+      if (isFinished(job)) {
+        jobs.push({ ...j3, status: j3.status === "skipped" ? "skipped" : "done", target: { ...j3.target, items: void 0 } });
+        continue;
+      }
+      const { items, chosen } = j3.target;
+      const start = (job.pass ?? 1) > 1 ? Infinity : Number(/^i:(\d+)$/.exec(job.cursor ?? "")?.[1] ?? 0);
+      const rest = items?.slice(start) ?? [];
+      if (!items || rest.length > budget && !chosen) {
+        jobs.push({ ...j3, target: { ...j3.target, items: void 0 } });
+        continue;
+      }
+      const kept = rest.slice(0, budget);
+      dropped += rest.length - kept.length;
+      budget -= kept.length;
+      const cleaned = unchecked(job);
+      const toCheck = cleaned.slice(-Math.ceil(namesEach * savedRoom));
+      unverified += cleaned.length - toCheck.length;
+      if (kept.length || toCheck.length) jobs.push({ ...j3, toCheck, target: { ...j3.target, items: kept.map(slim) } });
+    }
+    return { jobs, dropped, unverified };
+  }
   function persistSession(final) {
-    if (!lastOptions || lastKind !== "delete") return;
-    const unfinished = engine.jobs.filter((j3) => j3.status !== "done" && j3.status !== "skipped" && j3.target.category !== "dms");
-    if (!unfinished.length) {
-      remove("session");
-      savedSession.value = null;
+    if (!lastOptions || !runAccount || lastKind !== "delete") return;
+    const lasting = engine.jobs.filter((j3) => j3.target.category !== "dms");
+    if (!lasting.length) return;
+    if (lasting.every(isFinished)) {
+      saveSession(runAccount, null);
+      if (final && droppedBefore) {
+        log("warn", "log.sessionDropped", { n: droppedBefore });
+        toast("warn", "session.dropped", { n: droppedBefore });
+      }
       return;
     }
-    let budget = MAX_SAVED_ITEMS;
-    const jobs = [];
-    for (const j3 of engine.jobs) {
-      if (j3.target.category === "dms") continue;
-      if (!j3.target.items || j3.status === "done" || j3.status === "skipped") {
-        jobs.push({ ...j3, cursor: void 0, pass: void 0, target: { ...j3.target, items: void 0 } });
-        continue;
+    const textsMatter = !!(runFilter.content.trim() || runFilter.pattern.trim());
+    while (savedRoom >= MIN_SAVED_ITEMS) {
+      const { jobs, dropped, unverified } = remaining(lasting, savedRoom);
+      const snapshot = { savedAt: Date.now(), account: runAccount, options: lastOptions, oldestFirst: runOldestFirst, jobs, dropped, unverified };
+      if (saveSession(runAccount, snapshot)) {
+        if (final && dropped) log("warn", "log.sessionTrimmed", { n: dropped });
+        return;
       }
-      const start = Number(/^i:(\d+)$/.exec(j3.cursor ?? "")?.[1] ?? 0);
-      const rest = j3.target.items.slice(start);
-      if (rest.length > budget) {
-        jobs.push({ ...j3, cursor: void 0, target: { ...j3.target, items: void 0 } });
-        continue;
+      if (!shortTexts && !textsMatter) shortTexts = true;
+      else if (namesEach > 1 / 16) namesEach /= 2;
+      else {
+        savedRoom = Math.floor(savedRoom / 2);
+        namesEach = NAMES;
       }
-      budget -= rest.length;
-      jobs.push({ ...j3, cursor: void 0, target: { ...j3.target, items: rest } });
     }
-    const snapshot = { savedAt: Date.now(), options: lastOptions, jobs };
-    save("session", snapshot);
-    if (final) savedSession.value = snapshot;
+    saveSession(runAccount, null);
+    if (final) {
+      log("warn", "log.sessionNotSaved");
+      toast("warn", "session.notSaved");
+    }
   }
+  var sessionStart = (snap) => Math.min(snap.savedAt, ...snap.jobs.map((j3) => j3.startedAt ?? Infinity));
   async function resumeSession() {
-    const snap = savedSession.value;
-    if (!snap || engine.isActive) return;
-    if (ig.state.value !== "ok") return toast("error", "toast.noAccount");
-    const jobs = snap.jobs.map((j3) => j3.status === "done" || j3.status === "skipped" ? j3 : { ...j3, status: "pending" });
+    if (engine.isActive) return toast("warn", "toast.busy");
+    const account = readyAccount();
+    if (!account) return;
+    reloadSessions();
+    const snap = savedSession.peek();
+    if (!snap) return toast("info", "session.gone");
+    if (snap.account !== account) return toast("warn", "toast.accountChanged");
+    const relists = relisted(snap);
+    if (relists.length) {
+      if (!await confirmDeletion(jobsLeft(snap).map((j3) => j3.target), { relists })) return;
+      reloadSessions();
+      if (savedSession.peek()?.savedAt !== snap.savedAt) return toast("info", "session.gone");
+    }
+    if (snap.unverified) log("warn", "log.sessionUnverified", { n: snap.unverified });
+    const startedAt = sessionStart(snap);
+    const jobs = snap.jobs.filter((j3) => j3.status === "done" || j3.status === "skipped" || j3.target.items || !(j3.target.chosen || j3.target.verify)).map((j3) => {
+      const over = j3.status === "done" || j3.status === "skipped";
+      return {
+        // New ids: numbering starts again with each page. So do the figures: they are the ones of this run.
+        ...createJob(j3.target, newJobId()),
+        status: over ? j3.status : "pending",
+        total: over ? 0 : null,
+        // What was posted or liked since then was not part of it.
+        startedAt,
+        resumed: true,
+        toCheck: j3.toCheck,
+        // The list was not given in full, and it is not read again: the rest is still there.
+        partial: over || j3.target.items ? j3.partial : void 0
+      };
+    });
     const options = {
       ...snap.options,
       ...speedValues(),
       adaptive: settings.value.adaptive
     };
-    await runJobs(jobs.map((j3) => j3.target), "delete", options, false, jobs);
+    await runNow({ targets: jobs.map((j3) => j3.target), kind: "delete", options, oldestFirst: snap.oldestFirst ?? false, account, jobs, dropped: snap.dropped ?? 0 });
   }
   function discardSession() {
-    remove("session");
-    savedSession.value = null;
+    clearTimeout(persistTimer);
+    persistTimer = 0;
+    const account = ig.me.peek()?.pk;
+    if (account) saveSession(account, null);
   }
   function exportRecords(records, format, name) {
     const file = `${name}-${timestampForFile()}`;
@@ -5344,9 +7394,9 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     else if (format === "csv") downloadFile(archiveToCsv(records), `${file}.csv`, "text/csv;charset=utf-8");
     else downloadFile(archiveToHtml(records, name, categoryLabels(), credit), `${file}.html`, "text/html;charset=utf-8");
   }
-  async function copyText(text) {
+  async function copyText(text2) {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(text2);
       toast("success", "toast.copied");
     } catch {
     }
@@ -5513,9 +7563,21 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     ] });
   }
   function Avatar(props) {
-    const [broken, setBroken] = s2(false);
+    const [failed, setFailed] = s2({ url: props.url, times: 0 });
+    const times = failed.url === props.url ? failed.times : 0;
     const cls = `avatar priv${props.square ? " square" : ""}${props.size ? ` ${props.size}` : ""}`;
-    return /* @__PURE__ */ a4("span", { class: cls, "aria-hidden": "true", children: props.url && !broken ? /* @__PURE__ */ a4("img", { src: props.url, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onError: () => setBroken(true) }) : props.icon ? /* @__PURE__ */ a4(Icon, { name: props.icon, size: "sm" }) : initials(props.name) });
+    return /* @__PURE__ */ a4("span", { class: cls, "aria-hidden": "true", children: props.url && times < 2 ? /* @__PURE__ */ a4(
+      "img",
+      {
+        src: props.url,
+        alt: "",
+        loading: "lazy",
+        referrerpolicy: "no-referrer",
+        crossorigin: times === 0 ? "anonymous" : void 0,
+        onError: () => setFailed({ url: props.url, times: times + 1 })
+      },
+      `${times}:${props.url}`
+    ) : props.icon ? /* @__PURE__ */ a4(Icon, { name: props.icon, size: "sm" }) : initials(props.name) });
   }
   function Progress(props) {
     const indeterminate = props.value === null;
@@ -5565,16 +7627,184 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     ] }) });
   }
 
+  // src/core/schedule.ts
+  var HOUR = 36e5;
+  function nextRunAt(rule) {
+    return rule.lastRunAt === null ? rule.createdAt : rule.lastRunAt + rule.intervalHours * HOUR;
+  }
+  var isDue = (rule, now) => rule.enabled && now >= nextRunAt(rule);
+  function dueRules(rules2, now) {
+    return rules2.filter((r4) => isDue(r4, now)).sort((a5, b3) => nextRunAt(a5) - nextRunAt(b3));
+  }
+
+  // src/ui/auto.ts
+  var CHECK_EVERY = 6e4;
+  var STARTUP_DELAY = 9e4;
+  var NOTE_EVERY = 1e4;
+  var NEWS_WITHIN = 9e4;
+  var runsElsewhere = ({ lastResult }, now = Date.now()) => !!lastResult?.running && now - lastResult.at < NEWS_WITHIN;
+  var INTERVALS = [6, 12, 24, 72, 168];
+  var RULE_CATEGORIES = ["comments", "likes", "posts", "saved", "following", "followers"];
+  function updateRule(id2, patch) {
+    rules.value = storedRules().map((r4) => r4.id === id2 ? { ...r4, ...patch } : r4);
+  }
+  function currentRuleDraft() {
+    const f5 = filter.value;
+    const built = buildFilter(f5);
+    if ("error" in built) return { error: built.error };
+    const categories = target.categories.value.filter((c4) => RULE_CATEGORIES.includes(c4));
+    if (!categories.length) return { error: target.categories.value.includes("dms") ? "auto.noDms" : "toast.noTarget" };
+    const postAction = target.postAction.value;
+    return { filter: f5, categories, targets: categories.map((c4) => targetFor(c4, postAction)) };
+  }
+  function createRule(name, intervalHours) {
+    const draft = currentRuleDraft();
+    if ("error" in draft) {
+      toast("error", draft.error);
+      return false;
+    }
+    const account = readyAccount();
+    if (!account) return false;
+    const rule = {
+      id: `r-${Date.now().toString(36)}`,
+      name: name.trim().slice(0, 40) || t4("auto.defaultName"),
+      enabled: true,
+      intervalHours,
+      filter: { ...draft.filter },
+      categories: draft.categories,
+      postAction: target.postAction.peek(),
+      account,
+      createdAt: Date.now(),
+      lastRunAt: null,
+      lastResult: null
+    };
+    rules.value = [...storedRules(), rule];
+    toast("success", "auto.created", { name: rule.name });
+    return true;
+  }
+  var toggleRule = (id2) => {
+    const rule = rules.peek().find((r4) => r4.id === id2);
+    if (!rule) return;
+    if (rule.enabled) return updateRule(id2, { enabled: false, pausedByUpdate: void 0 });
+    const account = readyAccount();
+    if (account) updateRule(id2, { enabled: true, account, pausedByUpdate: void 0 });
+  };
+  var deleteRule = (id2) => rules.value = storedRules().filter((r4) => r4.id !== id2);
+  var acknowledgePausedRules = () => rules.value = storedRules().map((r4) => ({ ...r4, pausedByUpdate: void 0 }));
+  var ruleTargets = (rule) => rule.categories.filter((c4) => RULE_CATEGORIES.includes(c4)).map((c4) => targetFor(c4, rule.postAction));
+  var busy = false;
+  var settledAccount = () => {
+    const id2 = sessionUserId();
+    return id2 && ig.state.peek() === "ok" && ig.me.peek()?.pk === id2 ? id2 : null;
+  };
+  async function runRule(id2, manual = false) {
+    const rule = rules.peek().find((r4) => r4.id === id2);
+    if (!rule || busy) return;
+    if (engine.isActive) {
+      if (manual) toast("warn", "toast.busy");
+      return;
+    }
+    const account = manual ? readyAccount() : settledAccount();
+    if (!account) return;
+    if (rule.account !== account && (rule.account || !manual)) {
+      if (manual) toast("warn", "auto.otherAccount");
+      return;
+    }
+    busy = true;
+    let unwatch = () => {
+    };
+    let notes = 0;
+    try {
+      const built = buildFilter({ ...defaultUiFilter(), ...rule.filter });
+      if ("error" in built) {
+        updateRule(id2, { lastRunAt: Date.now(), lastResult: { at: Date.now(), done: 0, failed: 0, error: t4(built.error) } });
+        return;
+      }
+      const claim = () => {
+        const fresh = storedRules().find((r4) => r4.id === id2);
+        if (!fresh || !manual && (!fresh.enabled || fresh.lastRunAt !== rule.lastRunAt)) return false;
+        const note = (done, failed) => updateRule(id2, { lastResult: { at: Date.now(), done, failed, stopped: true, running: true } });
+        updateRule(id2, { lastRunAt: Date.now() });
+        note(0, 0);
+        notes = window.setInterval(() => note(engine.stats.done, engine.stats.failed), NOTE_EVERY);
+        log("info", "log.autoStart", { name: rule.name });
+        return true;
+      };
+      if (!manual) {
+        unwatch = x3(() => {
+          if (!settings.value.auto || !rules.value.some((r4) => r4.id === id2 && r4.enabled)) engine.stop();
+        });
+      }
+      const result = await runJobs({
+        targets: ruleTargets(rule),
+        kind: "auto",
+        options: engineOptions(built, false),
+        oldestFirst: built.oldestFirst,
+        account,
+        rule: { id: id2, name: rule.name },
+        claim
+      });
+      unwatch();
+      clearInterval(notes);
+      if (result !== "ran") {
+        if (manual && result === "busy") toast("warn", "toast.busyElsewhere");
+        return;
+      }
+      const s5 = engine.stats;
+      const stopped = cutShort(engine.jobs);
+      const problem = runProblem();
+      updateRule(id2, { lastResult: { at: Date.now(), done: s5.done, failed: s5.failed, stopped, error: problem ?? void 0 } });
+      if (problem) {
+        toastText("error", `${rule.name} — ${problem}`);
+        if (settings.peek().notify) desktopNotify(`${APP_NAME} — ${rule.name}`, problem);
+      } else if (s5.done > 0 || manual) {
+        toast("success", "auto.done", { name: rule.name, n: s5.done });
+        if (settings.peek().notify && s5.done > 0) {
+          desktopNotify(`${APP_NAME} — ${rule.name}`, t4("auto.done", { name: rule.name, n: s5.done }));
+        }
+      }
+    } catch (err2) {
+      if (!isAbortError(err2)) {
+        updateRule(id2, { lastResult: { at: Date.now(), done: 0, failed: 0, error: err2.message } });
+      }
+    } finally {
+      unwatch();
+      clearInterval(notes);
+      busy = false;
+    }
+  }
+  async function tick() {
+    if (busy || engine.isActive || confirmDialog.peek()) return;
+    const account = settledAccount();
+    const { auto } = load("settings", settings.peek());
+    if (auto !== settings.peek().auto) updateSettings({ auto });
+    if (!account || !auto) return;
+    rules.value = storedRules();
+    const [next] = dueRules(rules.peek().filter((r4) => r4.account === account), Date.now());
+    if (next) await runRule(next.id);
+  }
+  function startScheduler() {
+    if (rules.peek().some((r4) => r4.pausedByUpdate)) {
+      log("warn", "log.rulesPaused");
+      toast("warn", "auto.pausedByUpdate");
+    }
+    setTimeout(() => {
+      void tick();
+      setInterval(() => void tick(), CHECK_EVERY);
+    }, STARTUP_DELAY);
+  }
+
   // src/ui/pages/FilterForm.tsx
   var KIND_ICONS = { photo: "image", video: "play", reel: "film", carousel: "grid" };
+  var unreadable = (entries) => entries.length ? t4("filters.unreadable", { list: entries.map((e4) => truncate(e4, 60)).join(", ") }) : null;
   var PRESETS = [["preset.7d", 7], ["preset.30d", 30], ["preset.1y", 365], ["preset.2y", 730]];
   function FilterForm() {
     const f5 = filter.value;
     const set = updateFilter;
     const cats = target.categories.value;
     const regexError = compileRegex(f5.pattern).error;
-    const keep = parseAccounts(f5.keepText);
-    const only = parseAccounts(f5.onlyText);
+    const keep = readAccounts(f5.keepText);
+    const only = readAccounts(f5.onlyText);
     const activity = cats.includes("comments") || cats.includes("likes");
     const media = cats.includes("likes") || cats.includes("posts") || cats.includes("saved");
     const follows = cats.includes("following") || cats.includes("followers");
@@ -5602,8 +7832,24 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
         )
       ] }),
       /* @__PURE__ */ a4("div", { class: "grid-2", children: [
-        /* @__PURE__ */ a4(Field, { label: t4("filters.keep"), hint: keep.length ? t4("filters.accountsN", { n: keep.length }) : t4("filters.keepHint"), children: /* @__PURE__ */ a4("input", { class: "input priv", value: f5.keepText, placeholder: t4("filters.accountsPh"), onInput: (e4) => set({ keepText: e4.currentTarget.value }) }) }),
-        /* @__PURE__ */ a4(Field, { label: t4("filters.only"), hint: only.length ? t4("filters.accountsN", { n: only.length }) : t4("filters.onlyHint"), children: /* @__PURE__ */ a4("input", { class: "input priv", value: f5.onlyText, placeholder: t4("filters.accountsPh"), onInput: (e4) => set({ onlyText: e4.currentTarget.value }) }) })
+        /* @__PURE__ */ a4(
+          Field,
+          {
+            label: t4("filters.keep"),
+            error: unreadable(keep.unreadable),
+            hint: keep.names.length ? t4("filters.accountsN", { n: keep.names.length }) : t4("filters.keepHint"),
+            children: /* @__PURE__ */ a4("input", { class: `input priv${keep.unreadable.length ? " invalid" : ""}`, value: f5.keepText, placeholder: t4("filters.accountsPh"), onInput: (e4) => set({ keepText: e4.currentTarget.value }) })
+          }
+        ),
+        /* @__PURE__ */ a4(
+          Field,
+          {
+            label: t4("filters.only"),
+            error: unreadable(only.unreadable),
+            hint: only.names.length ? t4("filters.accountsN", { n: only.names.length }) : t4("filters.onlyHint"),
+            children: /* @__PURE__ */ a4("input", { class: `input priv${only.unreadable.length ? " invalid" : ""}`, value: f5.onlyText, placeholder: t4("filters.accountsPh"), onInput: (e4) => set({ onlyText: e4.currentTarget.value }) })
+          }
+        )
       ] }),
       media && /* @__PURE__ */ a4(Field, { label: t4("filters.kinds"), hint: t4("filters.kindsHint"), children: /* @__PURE__ */ a4("div", { class: "chips", children: KIND_FILTERS.map((k4) => /* @__PURE__ */ a4(Chip, { on: f5.kinds.includes(k4), icon: KIND_ICONS[k4], onClick: () => toggleKind(k4), children: kindLabel(k4) })) }) }),
       /* @__PURE__ */ a4("hr", { class: "sep" }),
@@ -5640,8 +7886,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
           )),
           (f5.afterDate || f5.beforeDate || f5.olderThanDays) && /* @__PURE__ */ a4(Button, { small: true, variant: "ghost", icon: "x", onClick: () => set({ afterDate: "", beforeDate: "", olderThanDays: null }), children: t4("action.clear") })
         ] }),
-        f5.olderThanDays && /* @__PURE__ */ a4("span", { class: "hint", children: t4("filters.relativeHint") }),
-        cats.includes("dms") && (f5.afterDate || f5.beforeDate || f5.olderThanDays) && /* @__PURE__ */ a4("span", { class: "hint", children: t4("filters.dmNoDates") })
+        f5.olderThanDays && /* @__PURE__ */ a4("span", { class: "hint", children: t4("filters.relativeHint") })
       ] }),
       (activity || follows) && /* @__PURE__ */ a4("hr", { class: "sep" }),
       activity && /* @__PURE__ */ a4(Switch, { checked: f5.oldestFirst, onChange: (v4) => set({ oldestFirst: v4 }), label: t4("filters.oldestFirst"), desc: t4("filters.oldestFirstDesc") }),
@@ -5674,19 +7919,42 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   }
   function SessionBanner() {
     const snap = savedSession.value;
-    if (!snap || run.status.value === "running" || run.status.value === "paused") return null;
-    const left = snap.jobs.filter((j3) => j3.status !== "done" && j3.status !== "skipped").length;
-    if (!left) return null;
+    const status = run.status.value;
+    if (!snap || status === "running" || status === "paused" || status === "stopping" || run.elsewhere.value) return null;
+    const left = snap.jobs.filter((j3) => !isOver(j3));
+    if (!left.length) return null;
+    const again = relisted(snap);
     return /* @__PURE__ */ a4(
       Banner,
       {
         tone: "info",
         icon: "history",
-        title: t4("session.found", { n: left }),
+        title: t4("session.found", { n: left.length }),
         actions: /* @__PURE__ */ a4($, { children: [
           /* @__PURE__ */ a4(Button, { small: true, variant: "ghost", onClick: discardSession, children: t4("session.discard") }),
           /* @__PURE__ */ a4(Button, { small: true, variant: "primary", icon: "play", onClick: () => void resumeSession(), children: t4("session.resume") })
-        ] })
+        ] }),
+        children: [
+          t4("session.foundHint", { what: left.map((j3) => j3.target.label).join(", "), date: formatDate(sessionStart(snap)) }),
+          again.length > 0 && ` ${t4("session.relisted", { what: again.join(", ") })}`,
+          !!snap.dropped && ` ${t4("session.dropped", { n: fmt(snap.dropped) })}`
+        ]
+      }
+    );
+  }
+  function PausedRulesBanner() {
+    if (!rules.value.some((r4) => r4.pausedByUpdate)) return null;
+    return /* @__PURE__ */ a4(
+      Banner,
+      {
+        tone: "warn",
+        icon: "clock",
+        title: t4("auto.pausedByUpdate"),
+        actions: /* @__PURE__ */ a4($, { children: [
+          /* @__PURE__ */ a4(Button, { small: true, variant: "ghost", onClick: acknowledgePausedRules, children: t4("action.ok") }),
+          /* @__PURE__ */ a4(Button, { small: true, onClick: () => ui.tab.value = "auto", children: t4("auto.see") })
+        ] }),
+        children: t4("auto.pausedByUpdateHint")
       }
     );
   }
@@ -5696,6 +7964,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     return /* @__PURE__ */ a4($, { children: [
       /* @__PURE__ */ a4(AccountBanner, {}),
       /* @__PURE__ */ a4(SessionBanner, {}),
+      /* @__PURE__ */ a4(PausedRulesBanner, {}),
       /* @__PURE__ */ a4(PresetsBar, {}),
       /* @__PURE__ */ a4(Section, { title: t4("target.title"), children: /* @__PURE__ */ a4(CategoryPanel, {}) }),
       /* @__PURE__ */ a4(
@@ -5809,23 +8078,46 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       !list.length && !naming && /* @__PURE__ */ a4("span", { class: "hint", children: t4("presets.empty") })
     ] });
   }
-  function percentDone(stats = run.stats.value) {
-    if (stats.total === null || stats.total === 0) return stats.total === 0 && run.status.value === "finished" ? 100 : null;
-    return Math.min(100, stats.processed / stats.total * 100);
+  var isOver = (j3) => j3.status === "done" || j3.status === "skipped";
+  function percentDone(stats = run.stats.value, status = run.status.value, jobs = run.jobs.value) {
+    if (stats.total) return Math.min(100, stats.processed / stats.total * 100);
+    return status !== "finished" ? null : jobs.every(isOver) ? 100 : 0;
+  }
+  function Problems({ halted, failed }) {
+    return /* @__PURE__ */ a4($, { children: [
+      halted && /* @__PURE__ */ a4(Banner, { tone: "danger", icon: "shield", title: t4(`halt.${halted}`), children: t4(`halt.${halted}Hint`) }),
+      failed.map((j3) => /* @__PURE__ */ a4(Banner, { tone: "danger", icon: "alert", title: t4("results.failed", { label: j3.target.label }), children: jobError(j3.error ?? "") }, j3.id))
+    ] });
   }
   function RunView() {
-    const status = run.status.value;
-    const stats = run.stats.value;
-    const jobs = run.jobs.value;
+    run.recent.version.value;
+    const rule = run.rule.value;
+    const last = run.last.value;
+    const mine = rule && !run.showRule.value ? last : null;
+    const status = mine ? "finished" : run.status.value;
+    const { stats, jobs, recent } = mine ?? { stats: run.stats.value, jobs: run.jobs.value, recent: [...run.recent.items] };
     const preview2 = run.kind.value === "preview";
-    const pct = percentDone(stats);
+    const pct = percentDone(stats, status, jobs);
     const finished = status === "finished";
+    const ruleLabel = rule && t4("auto.running", { name: rule.name });
+    const short = finished && !preview2 && !stats.haltReason && jobs.every(isOver) ? shortfall(stats, jobs) : null;
     return /* @__PURE__ */ a4($, { children: [
-      stats.haltReason && /* @__PURE__ */ a4(Banner, { tone: "danger", icon: "shield", title: t4(`halt.${stats.haltReason}`), children: t4(`halt.${stats.haltReason}Hint`) }),
+      ruleLabel && (last ? /* @__PURE__ */ a4(
+        Segmented,
+        {
+          value: mine ? "mine" : "rule",
+          onChange: (v4) => run.showRule.value = v4 === "rule",
+          options: [{ value: "mine", label: t4("run.mine"), icon: "trash" }, { value: "rule", label: ruleLabel, icon: "clock" }]
+        }
+      ) : /* @__PURE__ */ a4("div", { class: "row", children: /* @__PURE__ */ a4("span", { class: "pill accent", children: ruleLabel }) })),
+      /* @__PURE__ */ a4(Problems, { halted: stats.haltReason, failed: finished ? jobs.filter((j3) => j3.status === "failed") : [] }),
+      short && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "alert", title: t4("run.incompleteTitle"), children: short }),
+      stats.limitedUntil && !finished && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "clock", title: t4("run.limited", { time: new Date(stats.limitedUntil).toLocaleTimeString() }), children: t4("run.limitedHint") }),
+      run.onScreen.value && !finished && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "send", title: t4("run.onScreen"), children: t4("run.onScreenHint") }),
       stats.cooldownUntil && !finished && /* @__PURE__ */ a4(Banner, { tone: "info", icon: "clock", title: t4("run.cooldown", { time: new Date(stats.cooldownUntil).toLocaleTimeString() }), children: t4("run.cooldownHint") }),
       /* @__PURE__ */ a4("div", { class: "hero", children: [
         /* @__PURE__ */ a4("div", { class: "row", children: [
-          /* @__PURE__ */ a4(StatusPill, {}),
+          /* @__PURE__ */ a4(StatusPill, { of: { status, stats, jobs } }),
           /* @__PURE__ */ a4("span", { class: "muted small", children: [
             t4("run.elapsed"),
             " ",
@@ -5838,7 +8130,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
           /* @__PURE__ */ a4("div", { class: "hero-pct", children: pct === null ? "—" : `${Math.floor(pct)}%` }),
           /* @__PURE__ */ a4("div", { class: "hero-sub", children: [
             stats.total !== null ? t4("run.of", { done: fmt(stats.processed), total: fmt(stats.total) }) : t4("run.unknownTotal"),
-            stats.etaMs !== null && !finished && /* @__PURE__ */ a4($, { children: [
+            stats.etaMs !== null && !stats.limitedUntil && !finished && /* @__PURE__ */ a4($, { children: [
               " · ",
               t4("run.eta"),
               " ~",
@@ -5846,7 +8138,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
             ] })
           ] })
         ] }),
-        /* @__PURE__ */ a4(Progress, { value: finished ? 100 : pct, tone: preview2 ? void 0 : "danger", paused: status === "paused" })
+        /* @__PURE__ */ a4(Progress, { value: pct, tone: preview2 ? void 0 : "danger", paused: status === "paused" })
       ] }),
       /* @__PURE__ */ a4("div", { class: "stats", children: [
         preview2 ? /* @__PURE__ */ a4(Stat, { label: t4("run.matched"), value: fmt(stats.matched), tone: "success" }) : /* @__PURE__ */ a4(Stat, { label: t4("run.done"), value: fmt(stats.done), tone: "success" }),
@@ -5858,16 +8150,28 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       ] }),
       /* @__PURE__ */ a4("div", { class: "two-col", children: [
         /* @__PURE__ */ a4(JobList, { jobs }),
-        /* @__PURE__ */ a4(RecentFeed, { preview: preview2 })
+        /* @__PURE__ */ a4(RecentFeed, { preview: preview2, records: recent, waiting: !finished })
       ] })
     ] });
   }
-  function StatusPill() {
-    const status = run.status.value;
-    const tone = status === "running" ? "accent" : status === "paused" ? "warn" : status === "finished" ? "success" : "";
-    return /* @__PURE__ */ a4("span", { class: `pill ${tone}`, children: [
+  function ending(stats, jobs) {
+    if (stats.haltReason || jobs.some((j3) => j3.status === "failed")) return "incomplete";
+    if (!jobs.every(isOver)) return "stopped";
+    return shortfall(stats, jobs) ? "incomplete" : "finished";
+  }
+  var STATUS_TONE = {
+    running: "accent",
+    paused: "warn",
+    finished: "success",
+    stopped: "warn",
+    incomplete: "danger"
+  };
+  function StatusPill({ of }) {
+    const { status, stats, jobs } = of ?? { status: run.status.value, stats: run.stats.value, jobs: run.jobs.value };
+    const shown = status === "finished" ? ending(stats, jobs) : status;
+    return /* @__PURE__ */ a4("span", { class: `pill ${STATUS_TONE[shown] ?? ""}`, children: [
       /* @__PURE__ */ a4("span", { class: `dot${status === "running" ? " pulse" : ""}` }),
-      t4(`status.${status}`)
+      t4(`status.${shown}`)
     ] });
   }
   var JOB_ICON = {
@@ -5879,7 +8183,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     stopped: "stop"
   };
   function JobList({ jobs }) {
-    const done = jobs.filter((j3) => j3.status === "done" || j3.status === "skipped").length;
+    const done = jobs.filter(isOver).length;
     return /* @__PURE__ */ a4("div", { class: "card flat", children: [
       /* @__PURE__ */ a4("div", { class: "panel-title", children: [
         /* @__PURE__ */ a4(Icon, { name: "list", size: "sm" }),
@@ -5900,7 +8204,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
             /* @__PURE__ */ a4("span", { class: "nums", children: t4(`job.${j3.status}`) })
           ] }),
           (j3.status === "running" || processed > 0) && /* @__PURE__ */ a4($, { children: [
-            /* @__PURE__ */ a4(Progress, { small: true, value: total ? processed / total * 100 : j3.status === "running" ? null : 100 }),
+            /* @__PURE__ */ a4(Progress, { small: true, value: total ? processed / total * 100 : j3.status === "running" ? null : isOver(j3) ? 100 : 0 }),
             /* @__PURE__ */ a4("div", { class: "nums", children: [
               total !== null ? `${fmt(processed)} / ${fmt(total)}` : t4("run.scanned", { n: fmt(j3.scanned) }),
               j3.done > 0 && ` · ${t4("run.done").toLowerCase()} ${fmt(j3.done)}`,
@@ -5909,22 +8213,21 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
               (j3.pass ?? 1) > 1 && ` · ${t4("run.pass", { n: j3.pass })}`
             ] })
           ] }),
-          j3.error && j3.status === "failed" && /* @__PURE__ */ a4("div", { class: "hint", children: truncate(j3.error, 160) })
+          j3.error && j3.status === "failed" && /* @__PURE__ */ a4("div", { class: "hint", children: jobError(j3.error) })
         ] }, j3.id);
       }) })
     ] });
   }
-  function RecentFeed({ preview: preview2 }) {
-    run.recent.version.value;
-    const items = [...run.recent.items].reverse().slice(0, 30);
+  function RecentFeed({ preview: preview2, records, waiting }) {
+    const items = [...records].reverse().slice(0, 30);
     return /* @__PURE__ */ a4("div", { class: "card flat", children: [
       /* @__PURE__ */ a4("div", { class: "panel-title", children: [
         /* @__PURE__ */ a4(Icon, { name: preview2 ? "eye" : "trash", size: "sm" }),
         preview2 ? t4("run.recentPreview") : t4("run.recent")
       ] }),
       /* @__PURE__ */ a4("div", { class: "panel-body scroll", children: items.length === 0 ? /* @__PURE__ */ a4("div", { class: "empty", children: [
-        run.status.value === "running" && /* @__PURE__ */ a4("div", { class: "spinner" }),
-        t4("run.waiting")
+        waiting && run.status.value === "running" && /* @__PURE__ */ a4("div", { class: "spinner" }),
+        waiting ? t4("run.waiting") : "—"
       ] }) : items.map((r4) => /* @__PURE__ */ a4("div", { class: "feed-item", children: [
         /* @__PURE__ */ a4(Icon, { name: CATEGORY_ICON[r4.category], size: "sm", class: "muted" }),
         /* @__PURE__ */ a4("div", { class: "body", children: [
@@ -5966,24 +8269,32 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   function ResultsView() {
     preview.results.version.value;
     const results = preview.results.items;
-    const excluded = preview.excluded.value;
+    const ticks = preview.ticks.value;
     const status = run.status.value;
-    const running = status === "running" || status === "paused";
-    const selectedCount = results.length - results.filter((r4) => excluded.has(r4.key)).length;
+    const busy2 = status === "running" || status === "paused" || status === "stopping";
+    const running = busy2 && run.kind.value === "preview";
+    const outcome = preview.outcome.value;
+    const selectedCount = results.filter((r4) => isTicked(r4, ticks)).length;
     const shown = results.slice(0, RESULT_LIMIT);
-    const allOn = excluded.size === 0;
+    const allOn = ticks.all && ticks.except.size === 0;
+    const unread = !!outcome && (outcome.failed.length > 0 || outcome.halted !== null || outcome.stopped);
+    const partial = !!outcome?.stopped && !outcome.halted && preview.dms.value?.complete !== false;
     return /* @__PURE__ */ a4($, { children: [
       /* @__PURE__ */ a4("div", { class: "row", children: [
         /* @__PURE__ */ a4(Button, { small: true, variant: "ghost", icon: "chevronLeft", onClick: () => ui.wipeView.value = "form", disabled: running, children: t4("action.back") }),
         /* @__PURE__ */ a4("h3", { style: { margin: 0, fontSize: "16px" }, children: t4("results.title") }),
-        /* @__PURE__ */ a4(StatusPill, {}),
+        run.kind.value === "preview" && /* @__PURE__ */ a4(StatusPill, {}),
         /* @__PURE__ */ a4("div", { class: "spacer" }),
-        /* @__PURE__ */ a4(ExportMenu, { records: () => results.filter((r4) => !excluded.has(r4.key)), name: "uninstagram-apercu", disabled: !results.length })
+        /* @__PURE__ */ a4(ExportMenu, { records: () => results.filter((r4) => isTicked(r4)), name: "uninstagram-apercu", disabled: !results.length })
       ] }),
       running ? /* @__PURE__ */ a4("div", { class: "stack tight", children: [
         /* @__PURE__ */ a4(Progress, { value: percentDone() }),
         /* @__PURE__ */ a4("span", { class: "hint", children: t4("results.running") })
       ] }) : /* @__PURE__ */ a4("span", { class: "hint", children: t4("results.hint") }),
+      running && run.stats.value.limitedUntil && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "clock", title: t4("run.limited", { time: new Date(run.stats.value.limitedUntil).toLocaleTimeString() }), children: t4("run.limitedHint") }),
+      outcome && /* @__PURE__ */ a4(Problems, { halted: outcome.halted, failed: outcome.failed }),
+      partial && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "stop", title: t4("results.stopped"), children: t4("results.stoppedHint") }),
+      /* @__PURE__ */ a4(DmReport, { running }),
       /* @__PURE__ */ a4("div", { class: "card flat", children: [
         /* @__PURE__ */ a4("div", { class: "list-toolbar", children: [
           /* @__PURE__ */ a4(
@@ -5993,9 +8304,9 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
               class: "check",
               checked: allOn && results.length > 0,
               ref: (el) => {
-                if (el) el.indeterminate = !allOn && excluded.size < results.length;
+                if (el) el.indeterminate = selectedCount > 0 && selectedCount < results.length;
               },
-              onChange: () => preview.excluded.value = allOn ? new Set(results.map((r4) => r4.key)) : /* @__PURE__ */ new Set(),
+              onChange: () => tickAll(!allOn),
               "aria-label": t4("target.all")
             }
           ),
@@ -6005,10 +8316,38 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
           results.length === 0 ? running ? /* @__PURE__ */ a4("div", { class: "empty", children: [
             /* @__PURE__ */ a4("div", { class: "spinner" }),
             t4("run.waiting")
-          ] }) : /* @__PURE__ */ a4(Empty, { icon: "search", children: t4("results.empty") }) : shown.map((r4) => /* @__PURE__ */ a4(RecordRow, { r: r4, checkbox: { on: !excluded.has(r4.key), onToggle: () => toggleExcluded(r4.key) } }, `${r4.category}:${r4.key}`)),
+          ] }) : /* @__PURE__ */ a4(Empty, { icon: "search", children: t4(unread ? "results.nothingRead" : "results.empty") }) : shown.map((r4) => /* @__PURE__ */ a4(RecordRow, { r: r4, checkbox: { on: isTicked(r4, ticks), onToggle: () => toggleTick(r4) } }, `${r4.category}:${r4.key}`)),
           results.length > RESULT_LIMIT && /* @__PURE__ */ a4("div", { class: "list-foot", children: t4("results.more", { n: fmt(results.length - RESULT_LIMIT) }) })
         ] })
       ] })
+    ] });
+  }
+  function DmReport({ running }) {
+    const dms = preview.dms.value;
+    if (!dms) return null;
+    const outcome = preview.outcome.value;
+    const failed = outcome?.failed.some((j3) => j3.target.category === "dms");
+    if (dms.source === "page" && running) return /* @__PURE__ */ a4(Banner, { tone: "info", icon: "send", title: t4("run.onScreen"), children: t4("run.onScreenHint") });
+    const left = [
+      dms.hidden > 0 && t4("results.dmHidden", { n: fmt(dms.hidden) }),
+      dms.unclear > 0 && t4("results.dmUnclear", { n: fmt(dms.unclear) })
+    ].filter(Boolean).join(" ");
+    const read2 = t4("results.dmRead", { mine: fmt(dms.mine), read: fmt(dms.read) });
+    if (running) return /* @__PURE__ */ a4("span", { class: "hint", children: read2 });
+    if (!dms.complete && failed) return dms.read ? /* @__PURE__ */ a4("span", { class: "hint", children: read2 }) : null;
+    if (!dms.complete && (outcome?.stopped || outcome?.halted)) return /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "send", title: t4("results.dmStopped"), children: [
+      read2,
+      " ",
+      left
+    ] });
+    return dms.complete ? /* @__PURE__ */ a4(Banner, { tone: "info", icon: "checkCircle", title: t4("results.dmExact"), children: [
+      read2,
+      " ",
+      left
+    ] }) : /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "send", title: t4("results.dmPartial"), children: [
+      read2,
+      " ",
+      left
     ] });
   }
   function ExportMenu(props) {
@@ -6113,123 +8452,8 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     ] });
   }
 
-  // src/core/schedule.ts
-  var HOUR = 36e5;
-  function nextRunAt(rule) {
-    return rule.lastRunAt === null ? rule.createdAt : rule.lastRunAt + rule.intervalHours * HOUR;
-  }
-  var isDue = (rule, now) => rule.enabled && now >= nextRunAt(rule);
-  function dueRules(rules2, now) {
-    return rules2.filter((r4) => isDue(r4, now)).sort((a5, b3) => nextRunAt(a5) - nextRunAt(b3));
-  }
-
-  // src/ui/auto.ts
-  var CHECK_EVERY = 6e4;
-  var STARTUP_DELAY = 9e4;
-  var LOCK_NAME = "uninstagram-auto";
-  var INTERVALS = [6, 12, 24, 72, 168];
-  var RULE_CATEGORIES = ["comments", "likes", "posts", "saved", "following", "followers"];
-  function updateRule(id, patch) {
-    rules.value = rules.peek().map((r4) => r4.id === id ? { ...r4, ...patch } : r4);
-  }
-  function currentRuleDraft() {
-    const f5 = filter.value;
-    const built = buildFilter(f5);
-    if ("error" in built) return { error: built.error };
-    const categories = target.categories.value.filter((c4) => RULE_CATEGORIES.includes(c4));
-    if (!categories.length) return { error: target.categories.value.includes("dms") ? "auto.noDms" : "toast.noTarget" };
-    const postAction = target.postAction.value;
-    return { filter: f5, categories, targets: categories.map((c4) => targetFor(c4, postAction)) };
-  }
-  function createRule(name, intervalHours) {
-    const draft = currentRuleDraft();
-    if ("error" in draft) {
-      toast("error", draft.error);
-      return false;
-    }
-    const rule = {
-      id: `r-${Date.now().toString(36)}`,
-      name: name.trim().slice(0, 40) || t4("auto.defaultName"),
-      enabled: true,
-      intervalHours,
-      filter: { ...draft.filter },
-      categories: draft.categories,
-      postAction: target.postAction.peek(),
-      createdAt: Date.now(),
-      lastRunAt: null,
-      lastResult: null
-    };
-    rules.value = [...rules.peek(), rule];
-    toast("success", "auto.created", { name: rule.name });
-    return true;
-  }
-  var toggleRule = (id) => {
-    const rule = rules.peek().find((r4) => r4.id === id);
-    if (rule) updateRule(id, { enabled: !rule.enabled });
-  };
-  var deleteRule = (id) => rules.value = rules.peek().filter((r4) => r4.id !== id);
-  var ruleTargets = (rule) => rule.categories.filter((c4) => RULE_CATEGORIES.includes(c4)).map((c4) => targetFor(c4, rule.postAction));
-  var busy = false;
-  async function runRule(id, manual = false) {
-    const rule = rules.peek().find((r4) => r4.id === id);
-    if (!rule || busy) return;
-    if (engine.isActive) {
-      if (manual) toast("warn", "toast.busy");
-      return;
-    }
-    busy = true;
-    updateRule(id, { lastRunAt: Date.now() });
-    try {
-      const built = buildFilter({ ...defaultUiFilter(), ...rule.filter });
-      if ("error" in built) {
-        updateRule(id, { lastResult: { at: Date.now(), done: 0, failed: 0, error: t4(built.error) } });
-        return;
-      }
-      run.ruleName.value = rule.name;
-      log("info", "log.autoStart", { name: rule.name });
-      await runJobs(ruleTargets(rule), "auto", engineOptions(built, false), built.oldestFirst);
-      const s5 = engine.stats;
-      const stopped = engine.jobs.some((j3) => j3.status === "stopped");
-      const halted = s5.haltReason ? t4(`halt.${s5.haltReason}`) : void 0;
-      updateRule(id, { lastResult: { at: Date.now(), done: s5.done, failed: s5.failed, stopped, error: halted } });
-      if (s5.haltReason) {
-        updateSettings({ auto: false });
-        if (settings.peek().notify) desktopNotify(`${APP_NAME} — ${rule.name}`, t4(`halt.${s5.haltReason}`));
-      } else if (s5.done > 0 || manual) {
-        toast("success", "auto.done", { name: rule.name, n: s5.done });
-        if (settings.peek().notify && s5.done > 0) {
-          desktopNotify(`${APP_NAME} — ${rule.name}`, t4("auto.done", { name: rule.name, n: s5.done }));
-        }
-      }
-    } catch (err2) {
-      if (!isAbortError(err2)) {
-        updateRule(id, { lastResult: { at: Date.now(), done: 0, failed: 0, error: err2.message } });
-      }
-    } finally {
-      busy = false;
-    }
-  }
-  async function tick() {
-    if (busy || engine.isActive || confirmDialog.peek()) return;
-    if (!settings.peek().auto || ig.state.peek() !== "ok" || !ig.me.peek()) return;
-    rules.value = load("rules", rules.peek());
-    const [next] = dueRules(rules.peek(), Date.now());
-    if (!next) return;
-    const locks = navigator.locks;
-    if (!locks) return runRule(next.id);
-    await locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => {
-      if (lock) await runRule(next.id);
-    });
-  }
-  function startScheduler() {
-    setTimeout(() => {
-      void tick();
-      setInterval(() => void tick(), CHECK_EVERY);
-    }, STARTUP_DELAY);
-  }
-
   // src/ui/describe.ts
-  var PRESET_KEYS = { 1: "preset.1d", 7: "preset.7d", 30: "preset.30d", 365: "preset.1y" };
+  var PRESET_KEYS = { 1: "preset.1d", 7: "preset.7d", 30: "preset.30d", 365: "preset.1y", 730: "preset.2y" };
   var intervalLabel = (hours) => hours >= 48 && hours % 24 === 0 ? t4("auto.days", { n: hours / 24 }) : t4("auto.hours", { n: hours });
   function describeTargets(targets) {
     if (targets.length <= 3) return targets.map((x5) => x5.label).join(", ");
@@ -6239,7 +8463,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const tags = [];
     if (f5.olderThanDays) {
       const key = PRESET_KEYS[f5.olderThanDays];
-      tags.push(`${t4("filters.olderThan")} ${key ? t4(key) : t4("auto.days", { n: f5.olderThanDays })}`);
+      tags.push(`${t4("filters.olderThan")} ${key ? t4(key) : t4("filters.nDays", { n: f5.olderThanDays })}`);
     } else if (f5.beforeDate) {
       tags.push(`${t4("filters.before")} ${formatDay(f5.beforeDate)}`);
     }
@@ -6297,7 +8521,8 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const master = settings.value.auto;
     const status = run.status.value;
     const active = status === "running" || status === "paused" || status === "stopping";
-    const running = active && run.kind.value === "auto" && run.ruleName.value === rule.name;
+    const here = active && run.rule.value?.id === rule.id;
+    const running = here || runsElsewhere(rule, now);
     const last = rule.lastResult;
     const next = nextRunAt(rule);
     const tags = describeFilter({ ...defaultUiFilter(), ...rule.filter });
@@ -6321,23 +8546,24 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
           /* @__PURE__ */ a4("span", { class: "dot pulse" }),
           t4("status.running")
         ] }) : /* @__PURE__ */ a4(Button, { small: true, icon: "play", disabled: active, onClick: () => void runRule(rule.id, true), children: t4("auto.runNow") }),
-        /* @__PURE__ */ a4(Button, { small: true, variant: "ghost", icon: "trash", title: t4("auto.delete"), "aria-label": t4("auto.delete"), disabled: running, onClick: () => deleteRule(rule.id) })
+        /* @__PURE__ */ a4(Button, { small: true, variant: "ghost", icon: "trash", title: t4("auto.delete"), "aria-label": t4("auto.delete"), disabled: here, onClick: () => deleteRule(rule.id) })
       ] }),
       /* @__PURE__ */ a4("div", { class: "chips", children: (tags.length ? tags : [t4("auto.noFilter")]).map((tag) => /* @__PURE__ */ a4("span", { class: "pill priv", children: tag })) }),
+      rule.account !== ig.me.value?.pk && /* @__PURE__ */ a4("span", { class: "hint", children: t4(rule.account ? "auto.otherAccount" : "auto.needsAccount") }),
       /* @__PURE__ */ a4("div", { class: "rule-meta", children: [
         /* @__PURE__ */ a4("span", { children: [
           /* @__PURE__ */ a4(Icon, { name: "history", size: "sm" }),
           t4("auto.last"),
           " : ",
-          last ? /* @__PURE__ */ a4($, { children: [
+          running ? t4("status.running").toLowerCase() : last ? /* @__PURE__ */ a4($, { children: [
             relativeTime(last.at, now),
             " — ",
-            last.error ?? (last.stopped ? t4("auto.resultStopped") : last.failed ? t4("auto.resultFailed", { n: fmt(last.done), f: fmt(last.failed) }) : t4("auto.result", { n: fmt(last.done) }))
+            last.error ?? (last.stopped ? t4("auto.resultStopped", { n: fmt(last.done) }) : last.failed ? t4("auto.resultFailed", { n: fmt(last.done), f: fmt(last.failed) }) : t4("auto.result", { n: fmt(last.done) }))
           ] }) : t4("auto.never")
         ] }),
         /* @__PURE__ */ a4("span", { children: [
           /* @__PURE__ */ a4(Icon, { name: "clock", size: "sm" }),
-          rule.enabled && master ? /* @__PURE__ */ a4($, { children: [
+          rule.enabled && master && rule.account === ig.me.value?.pk ? /* @__PURE__ */ a4($, { children: [
             t4("auto.next"),
             " : ",
             next <= now ? t4("auto.soon") : relativeTime(next, now)
@@ -6469,9 +8695,10 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const filterValue = filter.value;
     const totals = A2(() => exportTotals(data), [data]);
     const matches = A2(() => packageMatches(), [data, filterValue]);
-    const toggle = (id) => {
+    const built = buildFilter(filterValue);
+    const toggle = (id2) => {
       const next = new Set(sections);
-      if (!next.delete(id)) next.add(id);
+      if (!next.delete(id2)) next.add(id2);
       pkg.sections.value = next;
     };
     return /* @__PURE__ */ a4($, { children: [
@@ -6495,7 +8722,8 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
         /* @__PURE__ */ a4(Stat, { label: t4("cat.comments"), value: fmt(totals.comments) }),
         /* @__PURE__ */ a4(Stat, { label: t4("pkg.messages"), value: fmt(totals.messages) })
       ] }),
-      /* @__PURE__ */ a4(Banner, { tone: "info", icon: "filter", children: t4("pkg.filtersNote") }),
+      "error" in built ? /* @__PURE__ */ a4(Banner, { tone: "danger", icon: "filter", title: t4(built.error) }) : /* @__PURE__ */ a4(Banner, { tone: "info", icon: "filter", children: t4("pkg.filtersNote") }),
+      filterValue.notFollowingBack && data.following.length > 0 && !data.followers.length && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "users", children: t4("pkg.noFollowers") }),
       /* @__PURE__ */ a4("div", { class: "card flat", children: SECTIONS.map((s5) => {
         const total = totals[s5.id];
         const n3 = matches?.[s5.id].length ?? 0;
@@ -6568,12 +8796,12 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       const dk = dayKey(d4);
       days.set(dk, (days.get(dk) ?? 0) + 1);
     };
-    const readText2 = (text) => {
-      if (!text || SYSTEM_RE.test(text.trim())) return;
-      textChars += text.length;
+    const readText = (text2) => {
+      if (!text2 || SYSTEM_RE.test(text2.trim())) return;
+      textChars += text2.length;
       textCount++;
-      for (const e4 of text.match(EMOJI_RE) ?? []) emojis.set(e4, (emojis.get(e4) ?? 0) + 1);
-      for (const raw of text.replace(URL_RE, " ").replace(MENTION_RE, " ").match(WORD_RE) ?? []) {
+      for (const e4 of text2.match(EMOJI_RE) ?? []) emojis.set(e4, (emojis.get(e4) ?? 0) + 1);
+      for (const raw of text2.replace(URL_RE, " ").replace(MENTION_RE, " ").match(WORD_RE) ?? []) {
         const w4 = raw.toLowerCase().replace(/['’-]+$/, "");
         if (w4.length < 3 || STOPWORDS.has(w4)) continue;
         words.set(w4, (words.get(w4) ?? 0) + 1);
@@ -6585,12 +8813,12 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
         messages++;
         count(m5.timestamp, "messages");
         if (m5.kind === "reel" || m5.kind === "link") shared++;
-        readText2(m5.text);
+        readText(m5.text);
       }
     }
     for (const c4 of data.comments) {
       count(c4.timestamp, "comments");
-      readText2(c4.text);
+      readText(c4.text);
     }
     for (const l4 of data.likes) count(l4.timestamp, "likes");
     const byMonth = [];
@@ -6954,7 +9182,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
               variant: "ghost",
               icon: "refresh",
               onClick: () => {
-                settings.value = defaultSettings;
+                resetSettings();
                 toast("success", "toast.resetDone");
               },
               children: t4("settings.reset")
@@ -7138,18 +9366,19 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
     const pct = percentDone(stats);
     const preview2 = run.kind.value === "preview";
     return /* @__PURE__ */ a4("div", { class: "runbar", children: [
-      run.kind.value === "auto" && run.ruleName.value && /* @__PURE__ */ a4("span", { class: "pill accent nowrap", children: t4("auto.running", { name: run.ruleName.value }) }),
+      run.rule.value && /* @__PURE__ */ a4("span", { class: "pill accent nowrap", children: t4("auto.running", { name: run.rule.value.name }) }),
       /* @__PURE__ */ a4(Progress, { value: pct, tone: preview2 ? void 0 : "danger", paused: status === "paused" }),
       /* @__PURE__ */ a4("span", { class: "txt", children: [
-        fmt(preview2 ? stats.matched : stats.done),
+        fmt(stats.total !== null ? stats.processed : preview2 ? stats.matched : stats.done),
         stats.total !== null && ` / ${fmt(stats.total)}`,
-        stats.etaMs !== null && ` · ~${formatDuration(stats.etaMs)}`
+        stats.limitedUntil !== null ? ` · ${t4("run.limitedShort")}` : stats.etaMs !== null && ` · ~${formatDuration(stats.etaMs)}`
       ] }),
       status === "paused" ? /* @__PURE__ */ a4(Button, { small: true, variant: "primary", icon: "play", onClick: resume, children: t4("action.resume") }) : /* @__PURE__ */ a4(Button, { small: true, icon: "pause", onClick: pause, disabled: status !== "running", children: t4("action.pause") }),
       /* @__PURE__ */ a4(Button, { small: true, variant: "danger", icon: "stop", onClick: stop, disabled: status === "stopping", children: t4("action.stop") }),
       (ui.tab.value !== "wipe" || ui.wipeView.value === "form") && /* @__PURE__ */ a4(Button, { small: true, variant: "ghost", title: t4("action.details"), icon: "chevronLeft", onClick: () => {
         ui.tab.value = "wipe";
         ui.wipeView.value = preview2 ? "results" : "run";
+        run.showRule.value = !!run.rule.value;
       } })
     ] });
   }
@@ -7166,8 +9395,8 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
   }
   function ResultsActions() {
     preview.results.version.value;
-    const excluded = preview.excluded.value;
-    const n3 = preview.results.items.length - preview.results.items.filter((r4) => excluded.has(r4.key)).length;
+    const ticks = preview.ticks.value;
+    const n3 = preview.results.items.filter((r4) => isTicked(r4, ticks)).length;
     return /* @__PURE__ */ a4($, { children: [
       /* @__PURE__ */ a4(Button, { variant: "ghost", icon: "chevronLeft", onClick: () => ui.wipeView.value = "form", children: t4("action.back") }),
       /* @__PURE__ */ a4("div", { class: "spacer" }),
@@ -7187,6 +9416,13 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       /* @__PURE__ */ a4(Button, { variant: "danger", icon: "trash", disabled: !ready || !n3, onClick: () => void startPackageClean("delete"), children: t4("action.cleanN", { n: fmt(n3) }) })
     ] });
   }
+  function consequences({ categories, postAction }) {
+    const out = [];
+    if (categories.some((c4) => c4 !== "posts" && c4 !== "dms")) out.push("confirm.irreversible");
+    if (categories.includes("dms")) out.push("confirm.irreversibleDms");
+    if (categories.includes("posts")) out.push(postAction === "delete" ? "confirm.irreversiblePosts" : "confirm.archivedPosts");
+    return out;
+  }
   function ConfirmDialog() {
     const d4 = confirmDialog.value;
     const [typed, setTyped] = s2("");
@@ -7196,7 +9432,7 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       if (d4) cancelRef.current?.focus();
     }, [!!d4]);
     if (!d4) return null;
-    const heavy = d4.categories.includes("following") || d4.categories.includes("followers") || d4.categories.includes("posts") && d4.postAction === "delete";
+    const heavy = !!d4.exportOf || d4.categories.includes("following") || d4.categories.includes("followers") || d4.categories.includes("posts") && d4.postAction === "delete";
     const needsWord = heavy || d4.count === null || d4.count > TYPE_TO_CONFIRM_ABOVE;
     const word = t4("confirm.word");
     const canConfirm = !needsWord || typed.trim().toUpperCase() === word;
@@ -7209,8 +9445,15 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
         /* @__PURE__ */ a4(Icon, { name: CATEGORY_ICON[c4], size: "sm" }),
         c4 === "posts" && d4.postAction === "archive" ? t4("cat.postsArchive") : categoryLabel(c4)
       ] })) }),
+      d4.conversations.map((name) => /* @__PURE__ */ a4("p", { class: "priv", children: /* @__PURE__ */ a4("b", { children: name }) })),
+      d4.exportOf && /* @__PURE__ */ a4(Banner, { tone: "danger", icon: "alert", title: t4(d4.exportOf.sure ? "confirm.otherExport" : "confirm.unsureExport"), children: t4(d4.exportOf.sure ? "confirm.otherExportHint" : "confirm.unsureExportHint", {
+        owner: d4.exportOf.owner,
+        me: d4.exportOf.sure ? ig.me.value?.username ?? "" : accountName(ig.me.value)
+      }) }),
+      d4.relists.length > 0 && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "history", children: t4("confirm.relists", { what: d4.relists.join(", ") }) }),
+      d4.forgets > 0 && /* @__PURE__ */ a4(Banner, { tone: "warn", icon: "history", children: t4("confirm.forgets", { n: d4.forgets }) }),
       /* @__PURE__ */ a4("p", { class: "big-num", children: d4.count !== null ? t4("confirm.count", { count: fmt(d4.count) }) : t4("confirm.countUnknown") }),
-      /* @__PURE__ */ a4("p", { children: t4(d4.categories.includes("posts") && d4.postAction === "delete" ? "confirm.irreversiblePosts" : "confirm.irreversible") }),
+      consequences(d4).map((key) => /* @__PURE__ */ a4("p", { children: t4(key) }, key)),
       /* @__PURE__ */ a4("label", { class: "row small", style: { cursor: "pointer" }, children: [
         /* @__PURE__ */ a4("input", { type: "checkbox", class: "check", checked: settings.value.archive, onChange: (e4) => updateSettings({ archive: e4.currentTarget.checked }) }),
         t4("confirm.archive")
@@ -7299,9 +9542,9 @@ ${sections}${credit ? `<footer>Export : <a href="${escapeHtml(credit.url)}" targ
       "color:#8e8e8e"
     );
   }
-  var flag = window;
-  if (!flag.__uninstagram) {
-    flag.__uninstagram = true;
+  var flag2 = window;
+  if (!flag2.__uninstagram) {
+    flag2.__uninstagram = true;
     initStorage();
     let host = null;
     shieldEventsFrom((e4) => !!host && e4.composedPath().includes(host));

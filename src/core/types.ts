@@ -12,7 +12,7 @@ export type MediaKind = 'photo' | 'video' | 'carousel' | 'reel' | 'text' | 'link
  * One thing to clean, whatever its category:
  *  - comments: key = comment id, mediaId = post pk
  *  - likes:    key = media key ("pk_ownerpk" or "pk_0"), mediaId = post pk
- *  - dms:      key = id of the message row in the open conversation
+ *  - dms:      key = message id, threadId = conversation
  *  - posts / saved: key = media pk
  *  - following / followers: key = user pk
  */
@@ -21,6 +21,8 @@ export interface Item {
   category: Category;
   mediaId?: string;
   userId?: string;
+  /** dms: conversation the message belongs to. */
+  threadId?: string;
   /** Comment text, caption, message text… (or the username for accounts). */
   text: string;
   /** Account the item is about: post author, account followed, conversation partner. */
@@ -51,6 +53,7 @@ export interface ItemRecord {
   kind: MediaKind | null;
   mediaId?: string;
   userId?: string;
+  threadId?: string;
   status: 'done' | 'matched';
 }
 

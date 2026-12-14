@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { nextRunAt } from '../../core/schedule';
 import { fmt, t } from '../../i18n';
-import { INTERVALS, createRule, currentRuleDraft, deleteRule, ruleTargets, runRule, toggleRule } from '../auto';
+import { INTERVALS, createRule, currentRuleDraft, deleteRule, ruleTargets, runRule, runsElsewhere, toggleRule } from '../auto';
 import { describeFilter, describeTargets, intervalLabel, relativeTime } from '../describe';
 import * as S from '../state';
 import { Icon } from '../components/Icon';
@@ -47,7 +47,8 @@ function RuleCard({ rule }: { rule: S.AutoRule }) {
   const master = S.settings.value.auto;
   const status = S.run.status.value;
   const active = status === 'running' || status === 'paused' || status === 'stopping';
-  const running = active && S.run.kind.value === 'auto' && S.run.ruleName.value === rule.name;
+  const here = active && S.run.rule.value?.id === rule.id;
+  const running = here || runsElsewhere(rule, now);
   const last = rule.lastResult;
   const next = nextRunAt(rule);
   const tags = describeFilter({ ...S.defaultUiFilter(), ...rule.filter });
@@ -70,17 +71,20 @@ function RuleCard({ rule }: { rule: S.AutoRule }) {
         ) : (
           <Button small icon="play" disabled={active} onClick={() => void runRule(rule.id, true)}>{t('auto.runNow')}</Button>
         )}
-        <Button small variant="ghost" icon="trash" title={t('auto.delete')} aria-label={t('auto.delete')} disabled={running} onClick={() => deleteRule(rule.id)} />
+        <Button small variant="ghost" icon="trash" title={t('auto.delete')} aria-label={t('auto.delete')} disabled={here} onClick={() => deleteRule(rule.id)} />
       </div>
       <div class="chips">
         {(tags.length ? tags : [t('auto.noFilter')]).map(tag => <span class="pill priv">{tag}</span>)}
       </div>
+      {rule.account !== S.ig.me.value?.pk && (
+        <span class="hint">{t(rule.account ? 'auto.otherAccount' : 'auto.needsAccount')}</span>
+      )}
       <div class="rule-meta">
         <span>
           <Icon name="history" size="sm" />
-          {t('auto.last')} : {last ? (
+          {t('auto.last')} : {running ? t('status.running').toLowerCase() : last ? (
             <>
-              {relativeTime(last.at, now)} — {last.error ?? (last.stopped ? t('auto.resultStopped')
+              {relativeTime(last.at, now)} — {last.error ?? (last.stopped ? t('auto.resultStopped', { n: fmt(last.done) })
                 : last.failed ? t('auto.resultFailed', { n: fmt(last.done), f: fmt(last.failed) })
                 : t('auto.result', { n: fmt(last.done) }))}
             </>
@@ -88,7 +92,7 @@ function RuleCard({ rule }: { rule: S.AutoRule }) {
         </span>
         <span>
           <Icon name="clock" size="sm" />
-          {rule.enabled && master
+          {rule.enabled && master && rule.account === S.ig.me.value?.pk
             ? <>{t('auto.next')} : {next <= now ? t('auto.soon') : relativeTime(next, now)}</>
             : t('auto.paused')}
         </span>

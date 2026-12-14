@@ -11,20 +11,6 @@ export function readLocation(): IgLocation {
   return { threadId: m ? m[1] : null, path: location.pathname };
 }
 
-/** Instagram is a SPA: poll the path instead of patching history. Cheap and robust. */
-export function watchLocation(cb: (loc: IgLocation) => void): () => void {
-  let last = '';
-  const tick = () => {
-    if (location.pathname !== last) {
-      last = location.pathname;
-      cb(readLocation());
-    }
-  };
-  tick();
-  const timer = setInterval(tick, 700);
-  return () => clearInterval(timer);
-}
-
 const threadHeader = () => document.querySelector<HTMLElement>('[data-pagelet="IGDThreadHeader"], [role="main"] header');
 
 /** Title of the open conversation, read from the thread header. */

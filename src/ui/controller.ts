@@ -4,28 +4,33 @@ import { batch, effect } from '@preact/signals';
 import { IgApiError, InstagramApi } from '../core/api';
 import { archiveToCsv, archiveToHtml, archiveToJson, type ArchiveFormat } from '../core/archive';
 import { parseExportInput } from '../core/datapackage';
+import { createDmDriver } from '../core/dms';
 import { createDrivers } from '../core/drivers';
 import {
-  CleanEngine, createJob, type EngineOptions, type Job, type JobTarget, type LogLevel, type PostAction,
+  CleanEngine, createJob, cutShort, type EngineOptions, type Job, type JobTarget, type LogLevel, type PostAction,
 } from '../core/engine';
-import { compileRegex, createMatcher, defaultFilter, parseAccounts, type ItemFilter } from '../core/filters';
-import type { Category, Item, ItemRecord } from '../core/types';
-import { downloadFile, sleep, timestampForFile } from '../core/util';
+import { compileRegex, createMatcher, defaultFilter, readAccounts, type ItemFilter } from '../core/filters';
+import type { Category, IgUser, Item, ItemRecord } from '../core/types';
+import { downloadFile, isAbortError, sleep, timestampForFile } from '../core/util';
 import { t, type I18nKey, type Params } from '../i18n';
-import { createDmDriver } from '../platform/dmDriver';
-import { readThreadTitle, watchLocation } from '../platform/igDom';
+import { createPageDmDriver } from '../platform/dmPage';
+import { readLocation, readThreadTitle } from '../platform/igDom';
 import { desktopNotify, playChime } from '../platform/notify';
-import { csrfToken, getBloksTokens, nativeFetch, sessionUserId, wwwClaim } from '../platform/session';
-import { remove, save } from '../platform/storage';
+import {
+  csrfToken, fetchViewer, getBloksTokens, getGraphTokens, nativeFetch, pageAccountId, pageDocument, pageViewer, sessionUserId, wwwClaim,
+} from '../platform/session';
 import { APP_NAME, BRAND, REPO_URL } from './constants';
-import { categoryLabel, categoryLabels, daysAgoLocal, truncate } from './format';
+import { categoryLabel, categoryLabels, daysAgoLocal, jobError, safeImage, shortfall, truncate } from './format';
 import * as S from './state';
 
 export const api = new InstagramApi({
   getCsrf: csrfToken,
   getClaim: wwwClaim,
   getBloksTokens,
+  getGraphTokens,
+  pageDocument,
   fetch: nativeFetch,
+  gate: () => (engine.isActive ? engine.checkpoint() : Promise.resolve()),
 });
 
 // ---- logs & toasts -------------------------------------------------------------
@@ -36,9 +41,10 @@ export function log(level: LogLevel, key: string, params?: Params, sensitive = f
 }
 
 let toastId = 0;
-export function toast(kind: S.Toast['kind'], key: I18nKey, params?: Params) {
+export const toast = (kind: S.Toast['kind'], key: I18nKey, params?: Params) => toastText(kind, t(key, params));
+export function toastText(kind: S.Toast['kind'], text: string) {
   const id = ++toastId;
-  S.toasts.value = [...S.toasts.value, { id, kind, text: t(key, params) }].slice(-4);
+  S.toasts.value = [...S.toasts.value, { id, kind, text }].slice(-4);
   setTimeout(() => dismissToast(id), 4500);
 }
 export const dismissToast = (id: number) => (S.toasts.value = S.toasts.value.filter(x => x.id !== id));
@@ -49,22 +55,63 @@ let lastOptions: EngineOptions | null = null;
 /** Filter of the run in progress (the drivers read the date window and options from it). */
 let runFilter: ItemFilter = defaultFilter();
 let runOldestFirst = false;
+/** Account the run was started on. */
+let runAccount: string | null = null;
+
+/** Cookies are shared by all tabs: if another account logs in meanwhile, nothing of theirs must be touched. */
+function checkAccount() {
+  const id = sessionUserId();
+  if (!runAccount || id === runAccount) return;
+  throw id ? new IgApiError('account', 401, 'Another account is logged in') : new IgApiError('login', 401, 'Logged out');
+}
 
 const drivers = createDrivers({
   api,
-  meId: () => S.ig.me.peek()?.pk ?? sessionUserId(),
+  // Not what the window shows: it takes a few seconds to notice a change of account.
+  meId: () => runAccount,
   filter: () => runFilter,
   oldestFirst: () => runOldestFirst,
   log: (level, key, params) => log(level, key, params),
-  dms: () => createDmDriver(),
+  dms: () => createDmDriver({
+    api,
+    meId: sessionUserId,
+    pageAccount: pageAccountId,
+    gate: () => engine.checkpoint(),
+    filter: () => runFilter,
+    log: (level, key, params) => log(level, key, params),
+    onThread: (job, thread) => {
+      mergeAccount(thread.viewerId, thread.viewer);
+      if (!thread.title) return;
+      job.target.label = t('target.dmWith', { name: thread.title });
+      if (S.ig.location.peek().threadId === thread.key) S.ig.threadTitle.value = thread.title;
+    },
+    onListing: (job, listing) => {
+      job.partial = !listing.complete;
+      if (lastKind === 'preview') S.preview.dms.value = listing;
+    },
+    onScreen: () => batch(() => {
+      S.run.onScreen.value = true;
+      if (lastKind === 'preview') S.preview.dms.value = { read: 0, mine: 0, hidden: 0, unclear: 0, complete: false, source: 'page' };
+    }),
+    pageDriver: (job, hooks) => {
+      if (!job.target.threadId || readLocation().threadId !== job.target.threadId) return null;
+      return createPageDmDriver(hooks);
+    },
+  }),
 });
 
 export const engine = new CleanEngine(drivers, {
   onLog: (level, key, params) => log(level, key, params),
   onUpdate: () => scheduleSync(),
   onRecord: rec => onRecord(rec),
+  onReturned: (key, job) => {
+    const same = (r: ItemRecord) => r.status === 'done' && r.key === key && r.category === job.target.category;
+    S.archive.drop(same);
+    S.run.recent.drop(same);
+  },
   onCheckpoint: () => schedulePersist(),
 }, {
+  guard: checkAccount,
   bindApiHooks: hooks => {
     api.hooks = hooks && {
       onRateLimit: info => hooks.onRateLimit(info.waitMs),
@@ -122,7 +169,7 @@ effect(() => {
 
 // ---- account ----------------------------------------------------------------------------
 
-const LOOKUP_TIMEOUT = 15_000;
+const LOOKUP_TIMEOUT = 20_000;
 let lookup: AbortController | null = null;
 /** Account Instagram asked to log in again: left alone until the cookies change or the user clicks. */
 let refusedId: string | null = null;
@@ -154,9 +201,29 @@ export async function refreshAccount(force = false): Promise<boolean> {
   lookup?.abort();
   const current = (lookup = new AbortController());
   const timer = setTimeout(() => current.abort(), LOOKUP_TIMEOUT);
+  const reasons: string[] = [];
+  const complete = () => !!(S.ig.me.value?.username && S.ig.me.value.profile_pic_url);
   try {
-    const me = await api.ownAccount(id, current.signal);
-    if (lookup === current) S.ig.me.value = me;
+    // The page says it all without any request, sometimes a moment after it opens.
+    mergeAccount(id, pageViewer(id));
+    for (let i = 0; i < 8 && !complete(); i++) {
+      await sleep(500, current.signal);
+      mergeAccount(id, pageViewer(id));
+    }
+    // Then one try each, never more: the same block in a fresh page, and the name alone.
+    if (!complete()) {
+      reasons.push('page');
+      const found = await fetchViewer(id, current.signal).catch(err => {
+        if (isAbortError(err)) throw err;
+        reasons.push((err as Error).message);
+        return null;
+      });
+      if (lookup === current && found) mergeAccount(id, found);
+    }
+    if (!S.ig.me.value?.username) {
+      const found = await api.accountFormName(id, current.signal);
+      if (lookup === current) mergeAccount(id, found);
+    }
   } catch (err) {
     // Only a clear "log in again" counts: an HTML page that mentions the login screen proves nothing.
     if (lookup === current && err instanceof IgApiError && err.kind === 'login' && (err.body || err.status === 401)) {
@@ -165,39 +232,102 @@ export async function refreshAccount(force = false): Promise<boolean> {
       signedOut();
       return false;
     }
-    if (lookup === current) log('debug', 'log.noAccountName', { reason: (err as Error).message });
+    reasons.push((err as Error).message);
   } finally {
     clearTimeout(timer);
   }
   if (lookup !== current) return S.ig.state.value === 'ok';
   lookup = null;
-  const name = S.ig.me.value?.username;
-  log('success', 'log.loggedIn', { name: name ? `@${name}` : `ID ${id}` });
+  const me = S.ig.me.value;
+  if (!me?.username) log('debug', 'log.noAccountName', { reason: reasons.join(', ') });
+  else if (!me.profile_pic_url) log('debug', 'log.noAccountPicture', { reason: reasons.join(', ') });
+  log('success', 'log.loggedIn', { name: me?.username ? `@${me.username}` : `ID ${id}` });
   return true;
 }
 
+/** Adds what a source knows about the account: one may give the name and another the picture. */
+function mergeAccount(id: string, found: Partial<IgUser>) {
+  const me = S.ig.me.peek();
+  if (me?.pk !== id) return;
+  const next = {
+    ...me,
+    username: found.username || me.username,
+    full_name: found.full_name || me.full_name,
+    profile_pic_url: safeImage(found.profile_pic_url) ?? me.profile_pic_url,
+  };
+  if (next.username !== me.username || next.full_name !== me.full_name || next.profile_pic_url !== me.profile_pic_url) S.ig.me.value = next;
+}
+
+/** The header of the former conversation may stay on screen this long after the address changed. */
+const STALE_TITLE = 5000;
+let formerTitle: string | null = null;
+let movedAt = 0;
+
+/** Where the user is on Instagram, and the name of the open conversation. Cheap: reads the address and one title. */
+function followPage() {
+  const loc = readLocation();
+  if (loc.path !== S.ig.location.peek().path) {
+    // Two changes in a row: the header may still be the one of the conversation before both.
+    formerTitle = S.ig.threadTitle.peek() ?? formerTitle;
+    movedAt = Date.now();
+    batch(() => {
+      S.ig.location.value = loc;
+      S.ig.threadTitle.value = null;
+    });
+  }
+  if (!loc.threadId) return;
+  const title = readThreadTitle();
+  // For a moment only: two conversations can have the same name.
+  if (!title || (title === formerTitle && Date.now() - movedAt < STALE_TITLE)) return;
+  S.ig.threadTitle.value = title;
+}
+
 export function initInstagram() {
-  watchLocation(loc => {
-    S.ig.location.value = loc;
-    S.ig.threadTitle.value = null;
-    if (loc.threadId) {
-      // The header renders a little after the route changes.
-      let tries = 0;
-      const read = () => {
-        const title = readThreadTitle();
-        if (title) S.ig.threadTitle.value = title;
-        else if (++tries < 10 && S.ig.location.peek().threadId === loc.threadId) setTimeout(read, 600);
-      };
-      setTimeout(read, 400);
-    }
-  });
+  followPage();
+  setInterval(followPage, 700);
   void refreshAccount();
+  effect(() => {
+    if (S.savedSession.value) void lookElsewhere();
+  });
   // Logging in / out happens in the same tab: keep an eye on the session cookie.
   setInterval(() => {
     const id = sessionUserId();
     const known = S.ig.me.peek()?.pk ?? null;
     if (id !== known || (id && S.ig.state.peek() !== 'ok')) void refreshAccount();
+    if (S.savedSession.peek()) void lookElsewhere();
   }, 4000);
+}
+
+// ---- one run at a time, whatever the tab ----------------------------------------------------
+
+/** Same name as the one 1.0 takes around its rules. */
+const LOCK_NAME = 'uninstagram-auto';
+const webLocks = () => (globalThis.navigator as (Navigator & { locks?: LockManager }) | undefined)?.locks;
+
+/** Two tabs at work would double the pace on the same account. False: another one is already at it. */
+async function alone(work: () => Promise<void>): Promise<boolean> {
+  const locks = webLocks();
+  let asked = false;
+  if (locks) {
+    try {
+      return await locks.request(LOCK_NAME, { ifAvailable: true }, async lock => {
+        asked = true;
+        if (lock) await work();
+        return !!lock;
+      });
+    } catch (err) {
+      // Some browsers refuse locks altogether (private windows, blocked storage).
+      if (asked) throw err;
+    }
+  }
+  await work();
+  return true;
+}
+
+/** Is another tab cleaning? What it saves as it goes is not an interrupted cleanup. */
+async function lookElsewhere() {
+  const held = await webLocks()?.query?.().then(all => all.held ?? [], () => []) ?? [];
+  S.run.elsewhere.value = !engine.isActive && held.some(l => l.name === LOCK_NAME);
 }
 
 // ---- building runs ------------------------------------------------------------------------
@@ -210,14 +340,13 @@ export interface BuiltFilter {
 export function buildFilter(f: S.UiFilter = S.filter.value): BuiltFilter | { error: I18nKey } {
   if (compileRegex(f.pattern).error) return { error: 'toast.badRegex' };
   const { keepText, onlyText, olderThanDays, oldestFirst, ...rest } = f;
+  const keep = readAccounts(keepText);
+  const only = readAccounts(onlyText);
+  // An account to spare that can't be read would be cleaned like the others.
+  if (keep.unreadable.length || only.unreadable.length) return { error: 'toast.badAccounts' };
   // Relative period: computed now, so a saved preset / rule keeps meaning "older than N days".
   const beforeDate = olderThanDays ? daysAgoLocal(olderThanDays) : rest.beforeDate;
-  const keepAccounts = parseAccounts(keepText);
-  const me = S.ig.me.peek()?.username;
-  return {
-    filter: { ...rest, beforeDate, keepAccounts: me ? keepAccounts.filter(a => a !== me.toLowerCase()) : keepAccounts, onlyAccounts: parseAccounts(onlyText) },
-    oldestFirst,
-  };
+  return { filter: { ...rest, beforeDate, keepAccounts: keep.names, onlyAccounts: only.names }, oldestFirst };
 }
 
 const ORDER: Category[] = ['comments', 'likes', 'dms', 'posts', 'saved', 'following', 'followers'];
@@ -270,7 +399,7 @@ export function savePreset(name: string) {
     postAction: S.target.postAction.peek(),
   };
   // Same name replaces the previous preset.
-  S.presets.value = [...S.presets.peek().filter(p => p.name !== clean), preset];
+  S.presets.value = [...S.storedPresets().filter(p => p.name !== clean), preset];
   toast('success', 'presets.saved', { name: clean });
 }
 
@@ -285,19 +414,49 @@ export function applyPreset(id: string) {
   toast('info', 'presets.applied', { name: p.name });
 }
 
-export const deletePreset = (id: string) => (S.presets.value = S.presets.peek().filter(p => p.id !== id));
+export const deletePreset = (id: string) => (S.presets.value = S.storedPresets().filter(p => p.id !== id));
 
 // ---- confirmation ---------------------------------------------------------------------------
 
 export const TYPE_TO_CONFIRM_ABOVE = 500;
 
-function confirmDeletion(targets: JobTarget[]): Promise<boolean> {
+/** The data export the items come from, unless it is known to be the one of this account. */
+const foreignExport = (owner: string | null | undefined): S.ConfirmDialog['exportOf'] => {
+  const me = S.ig.me.peek()?.username;
+  return owner && owner.toLowerCase() !== me?.toLowerCase() ? { owner, sure: !!me } : undefined;
+};
+
+const jobsLeft = (snap: S.SessionSnapshot | null) => snap?.jobs.filter(j => j.status !== 'done' && j.status !== 'skipped') ?? [];
+
+/** Nothing says when these were added. */
+const UNDATED: Category[] = ['saved', 'following', 'followers'];
+
+/** What resuming will list again from scratch, including what was added since the interruption. */
+export const relisted = (snap: S.SessionSnapshot): string[] =>
+  jobsLeft(snap).filter(j => UNDATED.includes(j.target.category) && !j.target.items).map(j => j.target.label);
+
+async function confirmDeletion(targets: JobTarget[], { exportOf, relists = [] }: Partial<Pick<S.ConfirmDialog, 'exportOf' | 'relists'>> = {}): Promise<boolean> {
+  await lookElsewhere();
+  if (S.run.elsewhere.peek()) {
+    toast('warn', 'toast.busyElsewhere');
+    return false;
+  }
+  // Only one interrupted cleanup is kept, and messages never are.
+  const forgets = !relists.length && targets.some(x => x.category !== 'dms') ? jobsLeft(S.savedSession.peek()).length : 0;
+  if (!S.settings.peek().confirm && !exportOf && !relists.length) {
+    if (forgets) toast('warn', 'session.forgotten');
+    return true;
+  }
   const known = targets.every(x => x.items);
   return new Promise<boolean>(resolve => {
     S.confirmDialog.value = {
-      categories: targets.map(x => x.category),
+      categories: [...new Set(targets.map(x => x.category))],
+      conversations: targets.filter(x => x.category === 'dms').map(x => x.label),
       count: known ? targets.reduce((n, x) => n + (x.items?.length ?? 0), 0) : null,
       postAction: targets.find(x => x.category === 'posts')?.postAction ?? 'archive',
+      exportOf,
+      forgets,
+      relists,
       resolve: ok => {
         S.confirmDialog.value = null;
         resolve(ok);
@@ -311,55 +470,165 @@ function confirmDeletion(targets: JobTarget[]): Promise<boolean> {
 let jobSeq = 0;
 let lastKind: S.RunKind = 'delete';
 
-export async function runJobs(targets: JobTarget[], kind: S.RunKind, options: EngineOptions, oldestFirst: boolean, existing?: Job[]) {
-  const jobs = existing ?? targets.map(target => createJob(target, `job-${++jobSeq}`));
+const newJobId = () => `job-${++jobSeq}`;
+
+/** Account a run is about to start on. Null (and a message) when there is none, or when the window still shows another one. */
+export function readyAccount(): string | null {
+  const id = sessionUserId();
+  if (!id || S.ig.state.peek() !== 'ok') {
+    toast('error', 'toast.noAccount');
+    return null;
+  }
+  if (S.ig.me.peek()?.pk === id) return id;
+  accountChanged();
+  return null;
+}
+
+function accountChanged() {
+  toast('warn', 'toast.accountChanged');
+  void refreshAccount();
+}
+
+export interface RunRequest {
+  targets: JobTarget[];
+  kind: S.RunKind;
+  options: EngineOptions;
+  oldestFirst: boolean;
+  /** The one logged in when the user asked for this, which may be a while ago (confirmation). */
+  account: string;
+  /** Jobs of an interrupted cleanup, in place of new ones. */
+  jobs?: Job[];
+  /** Items of an earlier selection that were already lost when it was saved. */
+  dropped?: number;
+  /** Username in the data export the items come from. */
+  exportOf?: string | null;
+  rule?: { id: string; name: string };
+  /** Last word before it starts, once no other tab can run. */
+  claim?: () => boolean;
+}
+
+/** 'busy': this tab or another one is already cleaning. 'refused': the account or the rule changed meanwhile. */
+export async function runJobs(request: RunRequest): Promise<'ran' | 'busy' | 'refused'> {
+  let result: 'ran' | 'busy' | 'refused' = 'busy';
+  await alone(async () => {
+    if (!engine.isActive) result = (await carryOut(request)) ? 'ran' : 'refused';
+  });
+  return result;
+}
+
+/** For what the user starts: says why when nothing happens. */
+async function runNow(request: RunRequest) {
+  if (await runJobs(request) === 'busy') toast('warn', 'toast.busyElsewhere');
+}
+
+async function carryOut({ targets, kind, options, oldestFirst, account, dropped = 0, exportOf = null, rule, claim, ...request }: RunRequest): Promise<boolean> {
+  if (sessionUserId() !== account) {
+    accountChanged();
+    return false;
+  }
+  if (claim && !claim()) return false;
+  const jobs = request.jobs ?? targets.map(target => createJob(target, newJobId()));
+  runAccount = account;
   lastOptions = options;
   lastKind = kind;
   runFilter = options.filter;
   runOldestFirst = oldestFirst;
+  droppedBefore = dropped;
+  savedRoom = MAX_SAVED_ITEMS;
+  namesEach = NAMES;
+  shortTexts = false;
+  let running: Promise<void>;
+  // All at once: never a page opened on the figures of the run before.
   batch(() => {
     S.run.kind.value = kind;
+    S.run.rule.value = rule ?? null;
+    S.run.showRule.value = false;
+    S.run.onScreen.value = false;
     S.run.recent.clear();
     if (kind === 'preview') {
+      S.preview.account = account;
       S.preview.results.clear();
-      S.preview.excluded.value = new Set();
+      S.preview.ticks.value = { all: true, except: new Set() };
+      S.preview.dms.value = null;
+      S.preview.outcome.value = null;
+      S.preview.exportOf = exportOf;
     }
     if (kind !== 'auto') {
       // Automatic runs stay in the background: never pull the user away from what they are doing.
-      S.run.ruleName.value = null;
       S.ui.tab.value = 'wipe';
       S.ui.wipeView.value = kind === 'preview' ? 'results' : 'run';
     }
-    if (kind === 'delete') S.savedSession.value = null;
+    running = engine.run(jobs, options);
+    syncNow();
   });
-  await engine.run(jobs, options);
+  await running!;
   syncNow();
-  if (kind === 'delete') persistSession(true);
+  const { haltReason } = engine.stats;
+  if ((haltReason === 'blocked' || haltReason === 'checkpoint') && S.settings.peek().auto) {
+    // Instagram pushed back: no rule starts until the user has looked at it.
+    S.updateSettings({ auto: false });
+    if (S.rules.peek().some(r => r.enabled)) {
+      log('warn', 'log.rulesOff');
+      toast('warn', 'auto.switchedOff');
+    }
+  }
+  if (kind === 'preview') {
+    S.preview.outcome.value = {
+      failed: engine.jobs.filter(j => j.status === 'failed').map(j => ({ ...j })),
+      halted: engine.stats.haltReason,
+      stopped: cutShort(engine.jobs),
+    };
+  }
+  if (kind === 'delete') {
+    clearTimeout(persistTimer);
+    persistTimer = 0;
+    persistSession(true);
+    S.run.last.value = { jobs: engine.jobs.map(j => ({ ...j })), stats: { ...engine.stats }, recent: [...S.run.recent.items] };
+  }
   if (kind !== 'auto') announceEnd(kind);
-  if (engine.stats.haltReason) toast('error', `halt.${engine.stats.haltReason}` as I18nKey);
+  return true;
+}
+
+/** What went wrong in the last run, in a few words. Null = nothing. */
+export function runProblem(): string | null {
+  const { haltReason } = engine.stats;
+  if (haltReason) return t(`halt.${haltReason}`);
+  const failed = engine.jobs.find(j => j.status === 'failed');
+  if (failed) return `${failed.target.label} : ${jobError(failed.error ?? '')}`;
+  return cutShort(engine.jobs) ? null : shortfall(engine.stats, engine.jobs);
 }
 
 function announceEnd(kind: 'delete' | 'preview') {
   const s = engine.stats;
-  const s2 = S.settings.value;
-  const [title, body] = kind === 'delete'
-    ? [t('run.finishedTitle'), t('run.finishedBody', { done: s.done, failed: s.failed })]
-    : [t('run.previewTitle'), t('run.previewBody', { n: s.matched })];
-  if (s2.sound) playChime();
-  if (s2.notify) desktopNotify(`${APP_NAME} — ${title}`, body);
+  const { sound, notify } = S.settings.peek();
+  const problem = runProblem();
+  const counted = kind === 'delete' ? t('run.finishedBody', { done: s.done, failed: s.failed }) : t('run.previewBody', { n: s.matched });
+  // Blocked after 10 items, or nothing could be read: that is not "done", nor "0 found".
+  const nothing = kind === 'preview' && !s.matched;
+  const stopped = cutShort(engine.jobs);
+  const title = s.haltReason ? problem!
+    : problem ? t(kind === 'delete' ? 'run.incompleteTitle' : nothing ? 'run.previewFailed' : 'run.previewIncomplete')
+    : stopped ? t(kind === 'delete' ? 'run.stoppedTitle' : 'run.previewStopped')
+    : t(kind === 'delete' ? 'run.finishedTitle' : 'run.previewTitle');
+  if (problem) toastText('error', title);
+  else if (sound && !stopped) playChime();
+  if (notify) desktopNotify(`${APP_NAME} — ${title}`, [problem !== title && problem, !nothing || !problem ? counted : ''].filter(Boolean).join('\n'));
 }
 
 export async function startClean(kind: 'delete' | 'preview') {
   if (engine.isActive) return toast('warn', 'toast.busy');
-  if (S.ig.state.value !== 'ok') return toast('error', 'toast.noAccount');
+  const account = readyAccount();
+  if (!account) return;
   const built = buildFilter();
   if ('error' in built) return toast('error', built.error);
+  // The conversation may have changed since the last look at the page.
+  followPage();
   const targets = buildTargets();
   if (!targets.length) {
     return toast('warn', S.target.categories.value.includes('dms') ? 'toast.openConversation' : 'toast.noTarget');
   }
-  if (kind === 'delete' && S.settings.value.confirm && !(await confirmDeletion(targets))) return;
-  await runJobs(targets, kind, engineOptions(built, kind === 'preview'), built.oldestFirst);
+  if (kind === 'delete' && !(await confirmDeletion(targets))) return;
+  await runNow({ targets, kind, options: engineOptions(built, kind === 'preview'), oldestFirst: built.oldestFirst, account });
 }
 
 /** Turns archived / previewed records back into items the drivers can act on. */
@@ -369,6 +638,7 @@ export function recordToItem(r: ItemRecord): Item {
     category: r.category,
     mediaId: r.mediaId,
     userId: r.userId,
+    threadId: r.threadId,
     text: r.text,
     owner: r.owner,
     timestamp: r.timestamp ? Date.parse(r.timestamp) : null,
@@ -380,28 +650,37 @@ export function recordToItem(r: ItemRecord): Item {
 
 export async function deletePreviewSelection() {
   if (engine.isActive) return toast('warn', 'toast.busy');
-  const excluded = S.preview.excluded.value;
-  const chosen = S.preview.results.items.filter(r => !excluded.has(r.key));
+  const account = readyAccount();
+  if (!account) return;
+  if (S.preview.account !== account) return toast('warn', 'toast.otherPreview');
+  const ticks = S.preview.ticks.peek();
+  const chosen = S.preview.results.items.filter(r => S.isTicked(r, ticks));
   if (!chosen.length) return toast('warn', 'toast.nothingSelected');
   const built = buildFilter();
   if ('error' in built) return toast('error', built.error);
   const byCategory = new Map<Category, ItemRecord[]>();
   for (const r of chosen) byCategory.set(r.category, [...(byCategory.get(r.category) ?? []), r]);
   const postAction = S.target.postAction.peek();
-  const targets: JobTarget[] = ORDER.filter(c => byCategory.has(c)).map(c => ({
-    ...(targetFor(c, postAction) ?? { category: c, label: categoryLabel(c) }),
-    items: byCategory.get(c)!.map(recordToItem),
-    verify: true,
-  }));
-  if (S.settings.value.confirm && !(await confirmDeletion(targets))) return;
-  await runJobs(targets, 'delete', engineOptions(built, false), built.oldestFirst);
+  const targets: JobTarget[] = ORDER.filter(c => byCategory.has(c)).flatMap((c): JobTarget[] => {
+    const items = byCategory.get(c)!;
+    if (c !== 'dms') return [{ ...(targetFor(c, postAction) ?? { category: c, label: categoryLabel(c) }), items: items.map(recordToItem), verify: true, chosen: true }];
+    // The conversation is the one of the messages, whatever is open on screen by now.
+    return [...new Set(items.map(r => r.threadId))].map(threadId => {
+      const own = items.filter(r => r.threadId === threadId);
+      return { category: c, label: own[0].where, threadId, items: own.map(recordToItem), verify: true, chosen: true };
+    });
+  });
+  if (!(await confirmDeletion(targets, { exportOf: foreignExport(S.preview.exportOf) }))) return;
+  await runNow({ targets, kind: 'delete', options: engineOptions(built, false), oldestFirst: built.oldestFirst, account });
 }
 
-export const toggleExcluded = (key: string) => {
-  const next = new Set(S.preview.excluded.value);
-  if (!next.delete(key)) next.add(key);
-  S.preview.excluded.value = next;
+export const toggleTick = (r: ItemRecord) => {
+  const { all, except } = S.preview.ticks.peek();
+  const next = new Set(except);
+  if (!next.delete(S.recordId(r))) next.add(S.recordId(r));
+  S.preview.ticks.value = { all, except: next };
 };
+export const tickAll = (all: boolean) => (S.preview.ticks.value = { all, except: new Set() });
 
 // ---- data export -------------------------------------------------------------------------------
 
@@ -441,7 +720,7 @@ export function packageMatches(): Record<S.PackageSection, Item[]> | null {
   const data = S.pkg.data.value;
   const built = buildFilter();
   if (!data || 'error' in built) return null;
-  const match = createMatcher(built.filter, { serverDates: false });
+  const match = createMatcher(built.filter, { serverDates: false, needFlags: true });
   return {
     likes: data.likes.filter(i => match(i) === null),
     saved: data.saved.filter(i => match(i) === null),
@@ -453,7 +732,8 @@ const SECTION_CATEGORY: Record<S.PackageSection, Category> = { likes: 'likes', s
 
 export async function startPackageClean(kind: 'delete' | 'preview') {
   if (engine.isActive) return toast('warn', 'toast.busy');
-  if (S.ig.state.value !== 'ok') return toast('error', 'toast.noAccount');
+  const account = readyAccount();
+  if (!account) return;
   const built = buildFilter();
   if ('error' in built) return toast('error', built.error);
   const matches = packageMatches();
@@ -462,17 +742,28 @@ export async function startPackageClean(kind: 'delete' | 'preview') {
   for (const section of ['likes', 'saved', 'following'] as const) {
     if (!S.pkg.sections.value.has(section) || !matches[section].length) continue;
     const category = SECTION_CATEGORY[section];
-    targets.push({ category, label: `${categoryLabel(category)} (${t('pkg.fromExport')})`, items: matches[section] });
+    targets.push({ category, label: `${categoryLabel(category)} (${t('pkg.fromExport')})`, items: matches[section], chosen: true });
   }
   if (!targets.length) return toast('warn', 'toast.nothingSelected');
-  if (kind === 'delete' && S.settings.value.confirm && !(await confirmDeletion(targets))) return;
-  await runJobs(targets, kind, engineOptions(built, kind === 'preview'), built.oldestFirst);
+  const exportOf = S.pkg.data.peek()?.username ?? null;
+  if (kind === 'delete' && !(await confirmDeletion(targets, { exportOf: foreignExport(exportOf) }))) return;
+  await runNow({ targets, kind, options: engineOptions(built, kind === 'preview'), oldestFirst: built.oldestFirst, account, exportOf });
 }
 
 // ---- resumable sessions ------------------------------------------------------------------------------
 
 const MAX_SAVED_ITEMS = 5000;
+/** Below that many items, the browser's storage is simply full. */
+const MIN_SAVED_ITEMS = 50;
 let persistTimer = 0;
+let droppedBefore = 0;
+/** Items that fit in the browser's storage, which is shared with Instagram. */
+let savedRoom = MAX_SAVED_ITEMS;
+/** Names of cleaned items kept for the check, for each of these. They give way first: what is left to do matters more. */
+const NAMES = 4;
+let namesEach = NAMES;
+/** Texts are cut when they don't fit: the archive of a resumed cleanup then only has their beginning. */
+let shortTexts = false;
 
 function schedulePersist() {
   if (persistTimer || lastKind !== 'delete') return;
@@ -482,55 +773,135 @@ function schedulePersist() {
   }, 2500);
 }
 
-function persistSession(final: boolean) {
-  if (!lastOptions || lastKind !== 'delete') return;
-  // Direct messages depend on the page: they can't be resumed later.
-  const unfinished = engine.jobs.filter(j => j.status !== 'done' && j.status !== 'skipped' && j.target.category !== 'dms');
-  if (!unfinished.length) {
-    remove('session');
-    S.savedSession.value = null;
-    return;
-  }
-  let budget = MAX_SAVED_ITEMS;
+/** Picked items already cleaned, and not checked yet: some may come back. */
+const unchecked = (j: Job) => [...(j.cleaned ?? j.toCheck ?? [])];
+
+/** Everything asked for was done, and checked. */
+const isFinished = (j: Job) => j.status === 'done' || j.status === 'skipped' || (!!j.target.items && (j.pass ?? 1) > 1 && !unchecked(j).length);
+
+/** Only what is needed to go on. */
+const slim = (it: Item): Item => ({ ...it, thumb: null, text: shortTexts ? truncate(it.text, 200) : it.text });
+
+/** What is left to do, with `budget` items at most, and how many of the user's picks did not fit. */
+function remaining(lasting: Job[], budget: number) {
+  let dropped = droppedBefore;
+  let unverified = 0;
   const jobs: Job[] = [];
-  for (const j of engine.jobs) {
-    if (j.target.category === 'dms') continue;
-    if (!j.target.items || j.status === 'done' || j.status === 'skipped') {
-      // Listings restart from the top: what was cleaned is gone anyway.
-      jobs.push({ ...j, cursor: undefined, pass: undefined, target: { ...j.target, items: undefined } });
+  for (const job of lasting) {
+    const j: Job = { ...job, cursor: undefined, pass: undefined, cleaned: undefined, toCheck: undefined };
+    if (isFinished(job)) {
+      jobs.push({ ...j, status: j.status === 'skipped' ? 'skipped' : 'done', target: { ...j.target, items: undefined } });
       continue;
     }
-    const start = Number(/^i:(\d+)$/.exec(j.cursor ?? '')?.[1] ?? 0);
-    const rest = j.target.items.slice(start);
-    if (rest.length > budget) {
-      // Too big to store: re-list it from scratch next time.
-      jobs.push({ ...j, cursor: undefined, target: { ...j.target, items: undefined } });
+    const { items, chosen } = j.target;
+    // In its second pass, a list was gone through: what is left is the check.
+    const start = (job.pass ?? 1) > 1 ? Infinity : Number(/^i:(\d+)$/.exec(job.cursor ?? '')?.[1] ?? 0);
+    const rest = items?.slice(start) ?? [];
+    if (!items || (rest.length > budget && !chosen)) {
+      // Listings restart from the top: what was cleaned is gone anyway. Same for a list too big to store.
+      jobs.push({ ...j, target: { ...j.target, items: undefined } });
       continue;
     }
-    budget -= rest.length;
-    jobs.push({ ...j, cursor: undefined, target: { ...j.target, items: rest } });
+    // Picked by the user: listing again would also take what they left out. Keep what fits.
+    const kept = rest.slice(0, budget);
+    dropped += rest.length - kept.length;
+    budget -= kept.length;
+    const cleaned = unchecked(job);
+    const toCheck = cleaned.slice(-Math.ceil(namesEach * savedRoom));
+    unverified += cleaned.length - toCheck.length;
+    if (kept.length || toCheck.length) jobs.push({ ...j, toCheck, target: { ...j.target, items: kept.map(slim) } });
   }
-  const snapshot: S.SessionSnapshot = { savedAt: Date.now(), options: lastOptions, jobs };
-  save('session', snapshot);
-  if (final) S.savedSession.value = snapshot;
+  return { jobs, dropped, unverified };
 }
 
+function persistSession(final: boolean) {
+  if (!lastOptions || !runAccount || lastKind !== 'delete') return;
+  // Direct messages are never written to disk: they can't be resumed later.
+  const lasting = engine.jobs.filter(j => j.target.category !== 'dms');
+  if (!lasting.length) return;
+  if (lasting.every(isFinished)) {
+    S.saveSession(runAccount, null);
+    if (final && droppedBefore) {
+      log('warn', 'log.sessionDropped', { n: droppedBefore });
+      toast('warn', 'session.dropped', { n: droppedBefore });
+    }
+    return;
+  }
+  // The filters will read the texts again: cut, some items would no longer match.
+  const textsMatter = !!(runFilter.content.trim() || runFilter.pattern.trim());
+  while (savedRoom >= MIN_SAVED_ITEMS) {
+    const { jobs, dropped, unverified } = remaining(lasting, savedRoom);
+    const snapshot = { savedAt: Date.now(), account: runAccount, options: lastOptions, oldestFirst: runOldestFirst, jobs, dropped, unverified };
+    if (S.saveSession(runAccount, snapshot)) {
+      if (final && dropped) log('warn', 'log.sessionTrimmed', { n: dropped });
+      return;
+    }
+    if (!shortTexts && !textsMatter) shortTexts = true;
+    else if (namesEach > 1 / 16) namesEach /= 2;
+    else {
+      savedRoom = Math.floor(savedRoom / 2);
+      namesEach = NAMES;
+    }
+  }
+  // Better nothing than an older state of it.
+  S.saveSession(runAccount, null);
+  if (final) {
+    log('warn', 'log.sessionNotSaved');
+    toast('warn', 'session.notSaved');
+  }
+}
+
+/** When the interrupted cleanup was first started. */
+export const sessionStart = (snap: S.SessionSnapshot) => Math.min(snap.savedAt, ...snap.jobs.map(j => j.startedAt ?? Infinity));
+
 export async function resumeSession() {
-  const snap = S.savedSession.value;
-  if (!snap || engine.isActive) return;
-  if (S.ig.state.value !== 'ok') return toast('error', 'toast.noAccount');
-  const jobs = snap.jobs.map(j => (j.status === 'done' || j.status === 'skipped' ? j : { ...j, status: 'pending' as const }));
+  if (engine.isActive) return toast('warn', 'toast.busy');
+  const account = readyAccount();
+  if (!account) return;
+  // Another tab may have finished it, or forgotten it.
+  S.reloadSessions();
+  const snap = S.savedSession.peek();
+  if (!snap) return toast('info', 'session.gone');
+  if (snap.account !== account) return toast('warn', 'toast.accountChanged');
+  const relists = relisted(snap);
+  if (relists.length) {
+    if (!(await confirmDeletion(jobsLeft(snap).map(j => j.target), { relists }))) return;
+    S.reloadSessions();
+    if (S.savedSession.peek()?.savedAt !== snap.savedAt) return toast('info', 'session.gone');
+  }
+  if (snap.unverified) log('warn', 'log.sessionUnverified', { n: snap.unverified });
+  const startedAt = sessionStart(snap);
+  const jobs = snap.jobs
+    // A picked list without its items would turn into "clean everything".
+    .filter(j => j.status === 'done' || j.status === 'skipped' || j.target.items || !(j.target.chosen || j.target.verify))
+    .map((j): Job => {
+      const over = j.status === 'done' || j.status === 'skipped';
+      return {
+        // New ids: numbering starts again with each page. So do the figures: they are the ones of this run.
+        ...createJob(j.target, newJobId()),
+        status: over ? j.status : 'pending',
+        total: over ? 0 : null,
+        // What was posted or liked since then was not part of it.
+        startedAt,
+        resumed: true,
+        toCheck: j.toCheck,
+        // The list was not given in full, and it is not read again: the rest is still there.
+        partial: over || j.target.items ? j.partial : undefined,
+      };
+    });
   const options: EngineOptions = {
     ...snap.options,
     ...speedValues(),
     adaptive: S.settings.value.adaptive,
   };
-  await runJobs(jobs.map(j => j.target), 'delete', options, false, jobs);
+  await runNow({ targets: jobs.map(j => j.target), kind: 'delete', options, oldestFirst: snap.oldestFirst ?? false, account, jobs, dropped: snap.dropped ?? 0 });
 }
 
 export function discardSession() {
-  remove('session');
-  S.savedSession.value = null;
+  clearTimeout(persistTimer);
+  persistTimer = 0;
+  const account = S.ig.me.peek()?.pk;
+  if (account) S.saveSession(account, null);
 }
 
 // ---- exports ------------------------------------------------------------------------------------------

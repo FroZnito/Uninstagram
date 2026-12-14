@@ -3,16 +3,17 @@
  * Everything runs same-origin with the user's own cookies; nothing is ever
  * sent anywhere but www.instagram.com.
  *
- * Two transports:
- *  - REST  (`/api/v1/...`): JSON, CSRF header + web app id.
- *  - Bloks (`/async/wbloks/fetch/`): the "Your activity" screens (the only
+ * Three transports:
+ *  - REST    (`/api/v1/...`): JSON, CSRF header + web app id.
+ *  - Bloks   (`/async/wbloks/fetch/`): the "Your activity" screens (the only
  *    place that lists your own comments and likes) and their bulk actions.
+ *  - GraphQL (`/api/graphql`): the web messenger (see core/dms.ts).
  */
 
-import { asBloksMap, findIdsAfter, readBloksAnswer, scanBloks, stringifyParams, type BloksValue } from './bloks';
+import { asBloksMap, bloksStrings, findIdsAfter, readBloksAnswer, scanBloks, stringifyParams, type BloksAnswer, type BloksValue } from './bloks';
 import { mediaPk, shortcodeToPk } from './shortcode';
 import { mediaKindOf, type IgMedia, type IgUser, type Item } from './types';
-import { isAbortError, sleep as defaultSleep, throwIfAborted, type Sleeper } from './util';
+import { AbortedError, isAbortError, sleep as defaultSleep, throwIfAborted, type Sleeper } from './util';
 
 export const IG_APP_ID = '936619743392459';
 export const ASBD_ID = '359341';
@@ -20,15 +21,17 @@ export const ASBD_ID = '359341';
 /**
  * - login:      session expired / logged out.
  * - checkpoint: Instagram wants the user to confirm it's them: stop everything.
+ * - account:    another account is logged in now: stop before touching anything of theirs.
  * - blocked:    "Action blocked" / feedback_required / "Please wait a few minutes": stop and wait hours.
  * - rate:       HTTP 429 that kept coming back.
  * - notfound:   the thing is already gone.
  * - forbidden:  not allowed (private, blocked…).
  * - drift:      Instagram answered something we don't understand (changed endpoint / format).
+ * - refused:    Instagram keeps refusing this job's actions: insisting would be useless or risky.
  * - server / network / fail: everything else.
  */
 export type IgErrorKind =
-  | 'login' | 'checkpoint' | 'blocked' | 'rate' | 'notfound' | 'forbidden' | 'drift' | 'server' | 'network' | 'fail';
+  | 'login' | 'checkpoint' | 'account' | 'blocked' | 'rate' | 'notfound' | 'forbidden' | 'drift' | 'refused' | 'server' | 'network' | 'fail';
 
 export class IgApiError extends Error {
   constructor(
@@ -36,14 +39,25 @@ export class IgApiError extends Error {
     public status: number,
     message: string,
     public body?: unknown,
+    /** GraphQL error code, when there is one. */
+    public code?: number,
+    /** How long Instagram asked to wait (Retry-After). */
+    public retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'IgApiError';
   }
 }
 
-export const isFatal = (err: unknown) =>
-  err instanceof IgApiError && (err.kind === 'login' || err.kind === 'checkpoint' || err.kind === 'blocked');
+/** Errors that stop the whole run, not only the current job. */
+export type HaltReason = 'login' | 'checkpoint' | 'account' | 'blocked';
+const HALTS: readonly string[] = ['login', 'checkpoint', 'account', 'blocked'] satisfies HaltReason[];
+
+export const isFatal = (err: unknown): err is IgApiError & { kind: HaltReason } => err instanceof IgApiError && HALTS.includes(err.kind);
+
+/** Errors that end the current job at once: trying again can't help. */
+export const endsJob = (err: unknown) =>
+  isFatal(err) || (err instanceof IgApiError && (err.kind === 'drift' || err.kind === 'refused' || err.kind === 'rate'));
 
 export interface RateLimitInfo {
   waitMs: number;
@@ -65,16 +79,45 @@ export interface BloksTokens {
   extra?: Record<string, string>;
 }
 
+/** What a GraphQL request needs: only `dtsg` is really checked by Instagram. */
+export interface GraphTokens {
+  dtsg: string;
+  lsd?: string;
+  extra?: Record<string, string>;
+}
+
+/** One version of a persisted GraphQL operation: the id and the page flags that go with it, never mixed. */
+export interface GraphDocument {
+  docId: string;
+  flags: Record<string, unknown>;
+}
+
+export interface GraphOperation {
+  name: string;
+  /** Field of `data` that holds the answer. */
+  root: string;
+  /** Changes something: sent once, never repeated blindly. */
+  mutation?: boolean;
+  /** Known versions, newest first. */
+  documents: GraphDocument[];
+}
+
 export interface ApiConfig {
   getCsrf: () => string | null;
   /** X-IG-WWW-Claim as last used by the page itself; '0' when unknown (a stale claim gets a 401). */
   getClaim?: () => string | null;
   getBloksTokens: (fresh: boolean, signal?: AbortSignal) => Promise<BloksTokens>;
+  /** `refused`: the fb_dtsg Instagram just turned down, or null. */
+  getGraphTokens?: (refused: string | null, signal?: AbortSignal) => Promise<GraphTokens>;
+  /** The version of an operation the open page itself uses (Instagram changes them every few days). */
+  pageDocument?: (name: string) => { docId: string; flags: Record<string, unknown> | null } | null;
   baseUrl?: string;
   fetch?: typeof fetch;
   sleep?: Sleeper;
   now?: () => number;
   hooks?: ApiHooks;
+  /** Awaited before anything is sent again after a wait: throws when the run must not go on. */
+  gate?: () => Promise<void>;
 }
 
 type Query = Record<string, string | number | boolean | undefined>;
@@ -97,8 +140,10 @@ export function classifyFailure(status: number, body: any): IgErrorKind {
   const text = typeof body === 'string' ? body : JSON.stringify(body ?? '');
   const msg = `${body?.message ?? ''} ${body?.error_type ?? ''} ${body?.feedback_title ?? ''}`;
   if (CHECKPOINT_RE.test(msg) || body?.checkpoint_url || body?.challenge) return 'checkpoint';
+  // Before the 401: "Please wait a few minutes" comes with it, and with require_login, while you are still logged in.
+  if (body?.spam || /feedback_required|please wait a few minutes/i.test(msg)) return 'blocked';
   if (status === 401 || body?.require_login || LOGIN_RE.test(String(body?.message ?? ''))) return 'login';
-  if (body?.spam || BLOCK_RE.test(msg)) return 'blocked';
+  if (BLOCK_RE.test(msg)) return 'blocked';
   if (status === 429) return 'rate';
   if (status === 404 || /not.?found|does not exist|media_not_found|deleted/i.test(msg)) return 'notfound';
   if (status === 403) return /login/i.test(text) ? 'login' : 'forbidden';
@@ -106,9 +151,88 @@ export function classifyFailure(status: number, body: any): IgErrorKind {
   return 'fail';
 }
 
-async function readText(resp: Response): Promise<string> {
-  return resp.text().catch(() => '');
+/** GraphQL error codes. */
+const CODE = {
+  login: [1357001],
+  /** Page tokens out of date: the request was turned down before doing anything. */
+  stale: [1357004, 1357054],
+  rate: [1675004],
+  blocked: [368, 1390008, 1404006, 1404078],
+  /** Unknown document id, missing variable: the web app has moved on. */
+  changed: [1675002, 1675012],
+};
+
+/**
+ * Reads the error of a GraphQL answer. Only looks at Instagram's own error fields: the
+ * rest of the answer holds people's messages, which may well contain "spam" or "challenge".
+ */
+export function graphFailure(json: any): { kind: IgErrorKind | 'stale'; code?: number; message: string } | null {
+  const first = Array.isArray(json?.errors) ? json.errors.find((e: any) => e && typeof e === 'object') : null;
+  const top = json?.error !== undefined && json?.error !== null && json.error !== false;
+  const spam = json?.spam === true;
+  if (!first && !top && !spam && json?.status !== 'fail') return null;
+  const code = Number(first?.code ?? first?.api_error_code ?? first?.extensions?.code ?? (typeof json.error === 'object' ? json.error?.code : json.error)) || undefined;
+  const message = [first?.message, first?.summary, first?.description, json.errorSummary, json.errorDescription, json.message]
+    .filter((x): x is string => typeof x === 'string' && !!x).join(' — ').slice(0, 300) || (code ? `code ${code}` : 'GraphQL error');
+  const is = (list: number[]) => code !== undefined && list.includes(code);
+  let kind: IgErrorKind | 'stale' = 'fail';
+  if (CHECKPOINT_RE.test(message)) kind = 'checkpoint';
+  else if (is(CODE.login) || /login_required|requires_reauth/i.test(message)) kind = 'login';
+  else if (is(CODE.stale)) kind = 'stale';
+  else if (is(CODE.rate) || /rate limit/i.test(message)) kind = 'rate';
+  else if (spam || is(CODE.blocked) || /feedback_required|action.?blocked|please wait a few minutes/i.test(message)) kind = 'blocked';
+  else if (is(CODE.changed)) kind = 'drift';
+  return { kind, code, message };
 }
+
+/**
+ * Reads the refusal of a Bloks answer. By its code first: the text is in the user's language.
+ * Null = nothing was refused.
+ */
+function bloksFailure(resp: Response, answer: BloksAnswer): { kind: IgErrorKind; message: string } | null {
+  const { error } = answer;
+  const json = answer.json as any;
+  if (!error && resp.ok && json?.status !== 'fail') return null;
+  const message = String(error?.summary || json?.message || `HTTP ${resp.status}`).slice(0, 300);
+  const code = Number(error?.code);
+  if (CODE.blocked.includes(code)) return { kind: 'blocked', message };
+  if (CODE.rate.includes(code)) return { kind: 'rate', message };
+  const kind = classifyFailure(resp.status, { ...json, message: `${json?.message ?? ''} ${error && error.code !== 'format' ? error.summary : ''}`.trim() });
+  // "Please wait a few minutes" and security checks also mention logging in.
+  if (kind === 'blocked' || kind === 'checkpoint') return { kind, message };
+  if (error?.login || CODE.login.includes(code)) return { kind: 'login', message };
+  // Not an answer of this screen, whatever the status: it is gone, and there is another way.
+  if (error?.code === 'format' && kind !== 'rate' && kind !== 'login') return { kind: 'drift', message };
+  return { kind, message };
+}
+
+/** GraphQL answers may come as several JSON lines (deferred parts): the first one has what we need. */
+function parseGraph(raw: string): any {
+  const text = raw.replace(/^\s*for\s*\(;;\);/, '').trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const line = text.split('\n', 1)[0];
+    try {
+      const first = JSON.parse(line);
+      return first && typeof first === 'object' ? first : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+const jazoest = (dtsg: string) => {
+  let sum = 0;
+  for (let i = 0; i < dtsg.length; i++) sum += dtsg.charCodeAt(i);
+  return `2${sum}`;
+};
+
+const GRAPH_TIMEOUT = 20_000;
+/** For requests that change something. "Stop" doesn't cut them: without the answer, the run would lose count. */
+const ACTION_TIMEOUT = 45_000;
+/** Waits after "rate limit" answers while reading; one more and the run stops. */
+const READ_PAUSES = [60_000, 3 * 60_000, 10 * 60_000];
 
 const backoff = (attempt: number) => Math.min(120_000, 2000 * 2 ** attempt);
 
@@ -263,9 +387,24 @@ export class InstagramApi {
   private readonly now: () => number;
   private reqCounter = 0;
 
+  /** Instagram's time when the page was opened. Kept against the page's own clock, which nobody corrects. */
+  private openedAt: number | null = null;
+
+  /** How far ahead of this computer Instagram's clock is: its dates are compared with the time of your click. */
+  get clockGap() {
+    return this.openedAt === null ? 0 : this.openedAt + performance.now() - this.now();
+  }
+
   constructor(private cfg: ApiConfig) {
     // Bind to window: calling a detached native fetch throws "Illegal invocation".
-    this.fetchImpl = cfg.fetch ?? ((input, init) => window.fetch(input, init));
+    const send = cfg.fetch ?? ((input, init) => window.fetch(input, init));
+    this.fetchImpl = async (input, init) => {
+      const resp = await send(input, init);
+      const date = Date.parse(resp.headers.get('date') ?? '');
+      // The latest date wins: an answer kept in a cache only has an old one.
+      if (date) this.openedAt = Math.max(this.openedAt ?? -Infinity, date - performance.now());
+      return resp;
+    };
     this.sleep = cfg.sleep ?? defaultSleep;
     this.now = cfg.now ?? Date.now;
   }
@@ -286,26 +425,35 @@ export class InstagramApi {
     this.stats.avgPing = this.stats.avgPing ? Math.round(this.stats.avgPing * 0.85 + ms * 0.15) : ms;
   }
 
-  /** fetch with retries on network errors, 5xx and 429. Returns the final response. */
-  private async send(route: string, url: string, init: RequestInit, signal: AbortSignal | undefined, maxRetries: number, tolerate5xx = false, maxRateLimits = 6) {
+  /** fetch with retries on network errors, 5xx and 429. Returns the final response and its body. */
+  private async send(
+    route: string, url: string, init: RequestInit, signal: AbortSignal | undefined,
+    { maxRetries = 3, maxRateLimits = 6, tolerate5xx = false, action = false }: { maxRetries?: number; maxRateLimits?: number; tolerate5xx?: boolean; action?: boolean },
+  ): Promise<{ resp: Response; text: string }> {
     let failures = 0;
     let limits = 0;
     for (;;) {
       throwIfAborted(signal);
       const started = this.now();
       let resp: Response;
+      let text: string;
       try {
-        resp = await this.fetchImpl(url, { ...init, credentials: 'include', signal });
+        if (action) ({ resp, text } = await this.fetchText(url, init, undefined, ACTION_TIMEOUT));
+        else {
+          resp = await this.fetchImpl(url, { ...init, credentials: 'include', signal });
+          // A body cut halfway must not pass for an empty answer.
+          text = await resp.text();
+          this.stats.requests++;
+          this.recordPing(this.now() - started);
+        }
       } catch (err) {
         if (isAbortError(err) || signal?.aborted) throw err;
-        if (++failures > maxRetries) throw new IgApiError('network', 0, `Network error: ${(err as Error).message}`);
+        if (++failures > maxRetries) throw err instanceof IgApiError ? err : new IgApiError('network', 0, `Network error: ${(err as Error).message}`);
         const wait = backoff(failures);
         this.cfg.hooks?.onRetry?.('network', failures, wait);
-        await this.sleep(wait, signal);
+        await this.hold(wait, signal);
         continue;
       }
-      this.stats.requests++;
-      this.recordPing(this.now() - started);
 
       if (resp.status === 429) {
         if (++limits > maxRateLimits) throw new IgApiError('rate', 429, 'Rate limited too many times in a row');
@@ -314,18 +462,24 @@ export class InstagramApi {
         this.stats.rateLimits++;
         this.stats.rateLimitedMs += waitMs;
         this.cfg.hooks?.onRateLimit?.({ waitMs, route });
-        await this.sleep(waitMs, signal);
+        await this.hold(waitMs, signal);
         continue;
       }
       if (resp.status >= 500 && !tolerate5xx) {
         if (++failures > maxRetries) throw new IgApiError('server', resp.status, `Server error ${resp.status}`);
         const wait = backoff(failures);
         this.cfg.hooks?.onRetry?.(`HTTP ${resp.status}`, failures, wait);
-        await this.sleep(wait, signal);
+        await this.hold(wait, signal);
         continue;
       }
-      return resp;
+      return { resp, text };
     }
+  }
+
+  /** Waits before sending again. Minutes may go by: the user may have paused, or switched account meanwhile. */
+  private async hold(ms: number, signal?: AbortSignal) {
+    await this.sleep(ms, signal);
+    await this.cfg.gate?.();
   }
 
   // ---- REST --------------------------------------------------------------------------
@@ -346,11 +500,12 @@ export class InstagramApi {
       body = new URLSearchParams(opts.form ?? {}).toString();
     }
     const route = `${method} ${path.replace(/\d{5,}/g, ':id')}`;
-    const resp = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, opts.maxRetries ?? 3, false, opts.maxRateLimits);
+    const { resp, text } = await this.send(route, this.url(path, opts.query), { method, headers, body }, opts.signal, {
+      maxRetries: opts.maxRetries, maxRateLimits: opts.maxRateLimits, action: method === 'POST',
+    });
     if (/\/accounts\/login|\/challenge\//.test(resp.url)) {
       throw new IgApiError(/challenge/.test(resp.url) ? 'checkpoint' : 'login', resp.status, 'Redirected to login');
     }
-    const text = await readText(resp);
     let json: any = null;
     try {
       json = text ? JSON.parse(text) : {};
@@ -369,11 +524,11 @@ export class InstagramApi {
   // ---- Bloks -----------------------------------------------------------------------------
 
   /** One call to /async/wbloks/fetch/. `uncertain` is true when the server answered 5xx (actions may still have run). */
-  async bloks(appId: string, type: 'app' | 'action', params: unknown, signal?: AbortSignal, opts: { tolerate5xx?: boolean } = {}) {
+  async bloks(appId: string, type: 'app' | 'action', params: unknown, signal?: AbortSignal, opts: { action?: boolean } = {}) {
     for (let attempt = 0; ; attempt++) {
       const tokens = await this.cfg.getBloksTokens(attempt > 0, signal);
-      let j = 0;
-      for (let i = 0; i < tokens.dtsg.length; i++) j += tokens.dtsg.charCodeAt(i);
+      // Fetching them may have loaded a whole page.
+      await this.cfg.gate?.();
       const form = new URLSearchParams({
         ...(tokens.extra ?? {}),
         __d: 'www',
@@ -383,28 +538,26 @@ export class InstagramApi {
         __comet_req: '7',
         __crn: 'comet.igweb.PolarisYourActivityInteractionsRoute',
         fb_dtsg: tokens.dtsg,
-        jazoest: `2${j}`,
+        jazoest: jazoest(tokens.dtsg),
         lsd: tokens.lsd,
         params: JSON.stringify(params),
       });
       const url = this.url('/async/wbloks/fetch/', { appid: appId, type, __bkv: tokens.bkv });
-      const resp = await this.send(`BLOKS ${appId}`, url, {
+      const { resp, text } = await this.send(`BLOKS ${appId}`, url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-FB-LSD': tokens.lsd, 'X-ASBD-ID': ASBD_ID },
         body: form.toString(),
-      }, signal, 3, opts.tolerate5xx);
+      }, signal, { tolerate5xx: opts.action, action: opts.action });
       if (/\/accounts\/login/.test(resp.url)) throw new IgApiError('login', resp.status, 'Redirected to login');
       if (resp.status >= 500) return { json: null, uncertain: true };
-      const text = await readText(resp);
       const answer = readBloksAnswer(text);
-      if (answer.error) {
-        if (answer.error.login) throw new IgApiError('login', resp.status, answer.error.summary, answer.json);
-        // Stale page tokens (e.g. 1357054): fetch fresh ones once.
-        if (attempt === 0 && answer.error.code !== 'format') continue;
-        const kind = answer.error.code === 'format' ? 'drift' : classifyFailure(resp.status, { message: answer.error.summary });
-        throw new IgApiError(kind === 'fail' ? 'drift' : kind, resp.status, answer.error.summary, answer.json);
-      }
-      return { json: answer.json, uncertain: false };
+      const failure = bloksFailure(resp, answer);
+      if (!failure) return { json: answer.json, uncertain: false };
+      // Stale page tokens (e.g. 1357054): fetch fresh ones once. Never after a refusal that means "stop".
+      const { kind, message } = failure;
+      const stop = kind === 'blocked' || kind === 'checkpoint' || kind === 'login' || kind === 'rate';
+      if (attempt === 0 && !stop && answer.error?.code !== 'format') continue;
+      throw new IgApiError(kind === 'fail' ? 'drift' : kind, resp.status, message, answer.json);
     }
   }
 
@@ -435,7 +588,8 @@ export class InstagramApi {
       items,
       next: nextCall ? stringifyParams(nextCall.params) : null,
       ids: foundIds.length >= 2 ? foundIds.slice(0, 2) : fromNext.length === 2 ? fromNext : ids,
-      unreadable: scan.unreadable + Math.max(0, rowsSeen - items.length - skippedRows(scan.maps, rowKey)),
+      // Even an empty screen is drawn by some expression: without any, this is not the list.
+      unreadable: scan.unreadable + Math.max(0, rowsSeen - items.length - skippedRows(scan.maps, rowKey)) + (bloksStrings(json, ['']).length ? 0 : 1),
     };
   }
 
@@ -451,27 +605,185 @@ export class InstagramApi {
       ...activityState(query),
       items_for_action: keys.join(','),
       number_of_items: keys.length,
-    }, signal, { tolerate5xx: true });
+    }, signal, { action: true });
+  }
+
+  // ---- GraphQL ---------------------------------------------------------------------------
+
+  /** Version of each operation that answered last. */
+  private readonly goodDocuments = new Map<string, GraphDocument>();
+
+  private documentsFor(op: GraphOperation): GraphDocument[] {
+    const list: GraphDocument[] = [];
+    const add = (d: GraphDocument | null | undefined) => {
+      if (d && !list.some(x => x.docId === d.docId)) list.push(d);
+    };
+    const page = this.cfg.pageDocument?.(op.name);
+    const live = page && /^\d+$/.test(page.docId) ? { docId: page.docId, flags: page.flags ?? op.documents[0]?.flags ?? {} } : null;
+    add(this.goodDocuments.get(op.name));
+    // Reading ids change every few days, the page knows the current one. The unsend id has been stable.
+    if (!op.mutation) add(live);
+    op.documents.forEach(add);
+    add(live);
+    return list;
+  }
+
+  /**
+   * Runs one operation of the web app and returns `data[op.root]` (null when the answer has none).
+   * Reads are retried and wait out rate limits. Mutations are sent once: the caller decides.
+   */
+  /** `waits` stops the pauses between two tries, when the request itself must go to its end. */
+  async graphql<T = any>(op: GraphOperation, variables: Record<string, unknown>, signal?: AbortSignal, waits = signal): Promise<T | null> {
+    let last: unknown;
+    for (const doc of this.documentsFor(op)) {
+      try {
+        const data = await (op.mutation ? this.graphOnce(op, doc, variables, signal) : this.graphRead(op, doc, variables, signal, waits));
+        this.goodDocuments.set(op.name, doc);
+        return data as T | null;
+      } catch (err) {
+        if (!(err instanceof IgApiError) || err.kind !== 'drift') throw err;
+        // Only a request refused as malformed is safe to send again in another version.
+        if (op.mutation && !CODE.changed.includes(err.code ?? 0)) throw err;
+        last = err;
+      }
+    }
+    throw last ?? new IgApiError('drift', 0, `${op.name}: no known version`);
+  }
+
+  private async graphRead(op: GraphOperation, doc: GraphDocument, variables: Record<string, unknown>, signal?: AbortSignal, waits = signal) {
+    let failures = 0;
+    let limits = 0;
+    let retried = false;
+    for (;;) {
+      try {
+        return await this.graphOnce(op, doc, variables, signal);
+      } catch (err) {
+        if (!(err instanceof IgApiError)) throw err;
+        if (err.kind === 'rate') {
+          if (limits >= READ_PAUSES.length) throw new IgApiError('blocked', 429, err.message, undefined, err.code);
+          await this.limitPause(err.retryAfterMs ?? READ_PAUSES[limits], op.name, waits);
+          limits++;
+        } else if ((err.kind === 'network' || err.kind === 'server') && failures < 3) {
+          const wait = backoff(++failures);
+          this.cfg.hooks?.onRetry?.(err.kind === 'network' ? 'network' : `HTTP ${err.status}`, failures, wait);
+          await this.hold(wait, waits);
+        } else if (err.kind === 'fail' && !retried) {
+          // Passing faults ("field exception") usually go away on the next try.
+          retried = true;
+          await this.hold(2000, waits);
+        } else throw err;
+      }
+    }
+  }
+
+  /** Waits after a "slow down" answer, and tells the run about it. */
+  async limitPause(waitMs: number, route: string, signal?: AbortSignal) {
+    this.stats.rateLimits++;
+    this.stats.rateLimitedMs += waitMs;
+    this.cfg.hooks?.onRateLimit?.({ waitMs, route });
+    await this.hold(waitMs, signal);
+  }
+
+  /** One request. Only repeated when Instagram refused the page tokens, which means nothing was done. */
+  private async graphOnce(op: GraphOperation, doc: GraphDocument, variables: Record<string, unknown>, signal?: AbortSignal) {
+    if (!this.cfg.getGraphTokens) throw new IgApiError('drift', 0, 'GraphQL is not available here');
+    let refused: string | null = null;
+    for (;;) {
+      const tokens = await this.cfg.getGraphTokens(refused, signal);
+      throwIfAborted(signal);
+      // Fetching new ones may have loaded a whole page: stopped, paused or another account meanwhile?
+      if (refused !== null) await this.cfg.gate?.();
+      const form = new URLSearchParams({
+        ...(tokens.extra ?? {}),
+        __d: 'www',
+        __user: '0',
+        __a: '1',
+        __req: (++this.reqCounter).toString(36),
+        __comet_req: '7',
+        fb_dtsg: tokens.dtsg,
+        jazoest: jazoest(tokens.dtsg),
+        ...(tokens.lsd ? { lsd: tokens.lsd } : {}),
+        fb_api_caller_class: 'RelayModern',
+        fb_api_req_friendly_name: op.name,
+        server_timestamps: 'true',
+        variables: JSON.stringify({ ...variables, ...doc.flags }),
+        doc_id: doc.docId,
+      });
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-FB-Friendly-Name': op.name,
+        'X-IG-App-ID': IG_APP_ID,
+        'X-ASBD-ID': ASBD_ID,
+      };
+      if (tokens.lsd) headers['X-FB-LSD'] = tokens.lsd;
+      const csrf = this.cfg.getCsrf();
+      if (csrf) headers['X-CSRFToken'] = csrf;
+
+      const { resp, text } = await this.fetchText(this.url('/api/graphql'), { method: 'POST', headers, body: form.toString() }, signal);
+      if (/\/accounts\/login/.test(resp.url)) throw new IgApiError('login', resp.status, 'Redirected to login');
+      if (/\/(challenge|checkpoint)\//.test(resp.url)) throw new IgApiError('checkpoint', resp.status, 'Redirected to a security check');
+      if (resp.status === 429) {
+        const after = Number(resp.headers.get('retry-after'));
+        throw new IgApiError('rate', 429, 'Rate limit (HTTP 429)', undefined, undefined, after > 0 ? after * 1000 + 500 : undefined);
+      }
+      if (resp.status >= 500) throw new IgApiError('server', resp.status, `Server error ${resp.status}`);
+
+      const json = parseGraph(text);
+      // The page itself instead of JSON: the tokens were not accepted.
+      const failure = json === undefined ? { kind: 'stale' as const, code: undefined, message: 'Page tokens refused' } : graphFailure(json);
+      const data = json?.data?.[op.root];
+      // "Please wait a few minutes" often comes dressed as a logged-out answer (401, require_login).
+      if (failure?.kind === 'blocked') throw new IgApiError('blocked', resp.status, failure.message, undefined, failure.code);
+      if (resp.status === 401 || json?.require_login) throw new IgApiError('login', resp.status, failure?.message ?? 'Logged out');
+      if (!failure && !resp.ok) throw new IgApiError('fail', resp.status, `HTTP ${resp.status}`);
+      if (!failure) return data ?? null;
+      if (failure.kind === 'stale') {
+        if (refused === null) {
+          refused = tokens.dtsg;
+          continue;
+        }
+        throw new IgApiError('drift', resp.status, `${failure.message}: reload the page`, undefined, failure.code);
+      }
+      // A read can come with errors about details (a picture, a status): what matters is there.
+      if (!op.mutation && failure.kind === 'fail' && data !== null && data !== undefined) return data;
+      throw new IgApiError(failure.kind, resp.status, failure.message, undefined, failure.code);
+    }
+  }
+
+  /** fetch + body under one time limit; a timeout is a network error, not a user abort. */
+  private async fetchText(url: string, init: RequestInit, signal?: AbortSignal, limit = GRAPH_TIMEOUT): Promise<{ resp: Response; text: string }> {
+    throwIfAborted(signal);
+    const inner = new AbortController();
+    const abort = () => inner.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(abort, limit);
+    const started = this.now();
+    try {
+      const resp = await this.fetchImpl(url, { ...init, credentials: 'include', signal: inner.signal });
+      const text = await resp.text();
+      this.stats.requests++;
+      this.recordPing(this.now() - started);
+      return { resp, text };
+    } catch (err) {
+      if (signal?.aborted) throw new AbortedError();
+      throw new IgApiError('network', 0, inner.signal.aborted ? 'No answer in time' : `Network error: ${(err as Error).message}`);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
   }
 
   // ---- account ---------------------------------------------------------------------------
 
   /**
-   * Name of the logged-in account. One try per route and no waiting: the id in the cookies is
-   * enough to work, and /users/{id}/info/ answers 429 for good to many accounts on the web.
+   * Name of the logged-in account, for when the page itself does not tell (see platform/session).
+   * One try, no waiting. This form also holds private details (email, phone): only the name is read.
    */
-  async ownAccount(userId: string, signal?: AbortSignal): Promise<IgUser> {
-    const once = { signal, maxRetries: 0, maxRateLimits: 0 };
-    try {
-      const res = await this.rest<any>('GET', '/api/v1/accounts/edit/web_form_data/', once);
-      const form = res?.form_data;
-      if (form?.username) return { pk: userId, username: form.username, full_name: form.first_name || undefined };
-    } catch (err) {
-      if (signal?.aborted || isFatal(err)) throw err;
-    }
-    const res = await this.rest<{ user?: IgUser }>('GET', `/api/v1/users/${userId}/info/`, once);
-    if (!res.user?.username) throw new IgApiError('drift', 200, 'No account name in the answer');
-    return { ...res.user, pk: userId };
+  async accountFormName(userId: string, signal?: AbortSignal): Promise<IgUser> {
+    const res = await this.rest<any>('GET', '/api/v1/accounts/edit/web_form_data/', { signal, maxRetries: 0, maxRateLimits: 0 });
+    const form = res?.form_data;
+    if (!form?.username) throw new IgApiError('drift', 200, 'No account name in the answer');
+    return { pk: userId, username: String(form.username), full_name: form.first_name || undefined };
   }
 
   async userByUsername(username: string, signal?: AbortSignal): Promise<IgUser & { follower_count?: number; following_count?: number }> {
@@ -514,7 +826,7 @@ export class InstagramApi {
     const res = await this.rest<{ items: ({ media?: IgMedia } & IgMedia)[]; next_max_id?: string | null; more_available?: boolean }>(
       'GET', '/api/v1/feed/saved/posts/', { query: { max_id: maxId }, signal },
     );
-    return { ...res, items: (res.items ?? []).map(it => it.media ?? it) };
+    return { ...res, items: Array.isArray(res.items) ? res.items.map(it => it.media ?? it) : undefined };
   }
 
   // ---- actions -----------------------------------------------------------------------------

@@ -32,7 +32,7 @@ Pour construire le script toi-même : `npm install` puis `npm run build`, et ouv
 | --- | --- | --- |
 | **Commentaires** | « Votre activité » d'Instagram, par lots de 10 | Uniquement les tiens ; période appliquée par Instagram |
 | **J'aime** | « Votre activité », par lots de 25 | Même les publications que tu ne retrouves plus |
-| **Messages privés** *(bêta)* | Dans la conversation ouverte, un message à la fois (survol → Plus → Annuler l'envoi) | Les MP sont chiffrés : seul le site peut les retirer |
+| **Messages privés** *(bêta)* | Lit toute la conversation choisie, puis retire tes messages un par un, pour tout le monde | Aperçu exact avec dates ; seuls les messages prouvés comme étant les tiens sont touchés |
 | **Mes publications** *(bêta)* | Archiver (réversible) ou supprimer | Supprimées = 30 jours dans « Récemment supprimé » |
 | **Enregistrements** *(bêta)* | Retire des enregistrements et de toutes les collections | |
 | **Abonnements** | Se désabonner, éventuellement seulement de ceux qui ne te suivent pas | Rythme ralenti automatiquement |
@@ -50,8 +50,9 @@ comptes certifiés épargnés.
 - **Vitesse adaptative** : ralentit dès qu'Instagram freine (429), puis réaccélère doucement.
 - **Arrêt immédiat** si la session expire, si Instagram demande de confirmer ton identité ou bloque les actions,
   avec une explication et la marche à suivre. Les règles automatiques se coupent d'elles-mêmes dans ce cas.
-- **Passes de vérification** : après les commentaires et j'aime, Uninstagram relit « Votre activité » et réessaie ce
+- **Passes de vérification** : après les commentaires, j'aime et messages privés, Uninstagram relit tout et réessaie ce
   qui serait revenu.
+- **Un seul nettoyage à la fois**, même avec plusieurs onglets Instagram ouverts.
 
 **Avant de toucher à quoi que ce soit**
 - **Aperçu** : trouve tout ce qui correspond sans rien modifier, décoche ce que tu veux garder, nettoie la sélection.
@@ -88,12 +89,16 @@ npm run check      # typecheck + tests + build
 
 `npm run dev` sert un **playground** (`dev/playground.html`) qui imite Instagram en mémoire : « Votre activité »
 (réponses Bloks avec les alias compacts), les routes REST, les limitations (429), les éléments qui « reviennent »,
-les réponses 500 trompeuses, « Action bloquée » (`?block=N`), une conversation privée avec son menu « Annuler
-l'envoi », et les raccourcis globaux du site. Le bouton « export.zip d'exemple » génère un faux export de données.
+les réponses 500 trompeuses, « Action bloquée » (`?block=N`), des conversations privées (réponses GraphQL et page avec
+son menu « Retirer »), et les raccourcis globaux du site. Le bouton « export.zip d'exemple » génère un faux export de données.
 La version `[DEV]` du script installée depuis `http://localhost:8787/dist/uninstagram.dev.user.js` se met à jour
 toute seule et ne touche jamais au script publié.
 
-Paramètres du playground : `?latency=40&rl=17&flaky=4&uncertain=3&block=0`.
+Paramètres du playground : `?latency=40&rl=17&flaky=4&uncertain=3&block=0`. Pour les messages privés, `?dm=down` force
+la méthode de secours par clics (avec `&screen=refuse` pour que les messages reviennent, `&delta=900` pour
+qu'ils réapparaissent un instant avant de partir, `&react=none` pour une page illisible, `&open=10` pour l'ouvrir sur un
+vieux message), et `?dm=limit|refuse|keep|blocked&dmat=6` choisit ce que répond
+Instagram à partir du 6ᵉ retrait.
 
 ### Publier une version
 
@@ -104,7 +109,7 @@ Paramètres du playground : `?latency=40&rl=17&flaky=4&uncertain=3&block=0`.
 ```
 src/
   core/        logique pure, testée : moteur, API Instagram (REST + Bloks), pilotes, filtres, export, statistiques
-  platform/    contact avec la page : session, jetons, DOM des messages privés, stockage, notifications
+  platform/    contact avec la page : session, jetons, secours par clics des messages privés, stockage, notifications
   ui/          interface Preact (signals) : état, contrôleur, règles automatiques, pages, composants, styles
   i18n/        traductions fr / en
 dev/           faux Instagram (tests + playground)

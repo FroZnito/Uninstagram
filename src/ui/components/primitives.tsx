@@ -119,12 +119,22 @@ export function Section(props: {
 }
 
 export function Avatar(props: { url?: string | null; name: string; square?: boolean; size?: 'sm' | 'lg'; icon?: IconName }) {
-  const [broken, setBroken] = useState(false);
+  // Like Instagram's own avatars, ask for the picture with CORS; if a server refuses, try without, then give up.
+  const [failed, setFailed] = useState({ url: props.url, times: 0 });
+  const times = failed.url === props.url ? failed.times : 0;
   const cls = `avatar priv${props.square ? ' square' : ''}${props.size ? ` ${props.size}` : ''}`;
   return (
     <span class={cls} aria-hidden="true">
-      {props.url && !broken ? (
-        <img src={props.url} alt="" loading="lazy" referrerpolicy="no-referrer" onError={() => setBroken(true)} />
+      {props.url && times < 2 ? (
+        <img
+          key={`${times}:${props.url}`}
+          src={props.url}
+          alt=""
+          loading="lazy"
+          referrerpolicy="no-referrer"
+          crossorigin={times === 0 ? 'anonymous' : undefined}
+          onError={() => setFailed({ url: props.url, times: times + 1 })}
+        />
       ) : props.icon ? (
         <Icon name={props.icon} size="sm" />
       ) : (

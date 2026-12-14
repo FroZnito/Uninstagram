@@ -5,7 +5,9 @@
  */
 
 import { strToU8, zipSync } from 'fflate';
-import { codeOf, createFakeInstagram } from './fakeInstagram';
+import type { FakeMessage, UnsendResult } from './fakeDirect';
+import { codeOf, createFakeInstagram, viewerScript } from './fakeInstagram';
+import { mountMessenger, type FakeMessenger } from './fakeMessenger';
 
 const params = new URLSearchParams(location.search);
 const fake = createFakeInstagram({
@@ -17,7 +19,19 @@ const fake = createFakeInstagram({
   // Like many real accounts: the profile routes answer 429 for good. ?profiles=ok to let them through.
   profileRoutes: params.get('profiles') === 'ok' ? 'ok' : 'throttled',
   accountForm: (params.get('account') ?? 'ok') as 'ok' | 'throttled' | 'silent' | 'loggedOut',
+  pageViewer: params.get('viewer') !== 'none',
+  // ?dm=down: the messenger's operations are refused, the script falls back on clicking in the page.
+  // ?dm=limit, refuse, keep, blocked…: what the 6th unsend and the next ones answer (?dmat=N to change when).
+  direct: params.get('dm') === 'down' ? 'down' : { onUnsend: unsendScript('dm') },
 });
+const screenResult = unsendScript('screen');
+
+function unsendScript(param: 'dm' | 'screen') {
+  const result = params.get(param) as UnsendResult | null;
+  const from = Number(params.get('dmat') ?? 6);
+  let n = 0;
+  return () => (result && ++n >= from ? result : 'ok');
+}
 
 // The session cookies the script reads (sessionid itself is HttpOnly on the real site).
 document.cookie = `ds_user_id=${fake.state.me.pk}; path=/`;
@@ -27,9 +41,19 @@ document.cookie = 'csrftoken=playgroundCsrfToken; path=/';
 const realFetch = window.fetch.bind(window);
 window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.origin);
-  const ours = url.origin === location.origin && /^\/(api\/|async\/|your_activity\/)/.test(url.pathname);
+  const ours = url.origin === location.origin && /^\/(api\/|async\/|your_activity\/|$)/.test(url.pathname) && init !== undefined;
   return ours ? fake.fetch(input, init) : realFetch(input, init);
 };
+
+// Pictures of Instagram's servers are drawn locally: the playground never touches the network.
+const imageSrc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!;
+Object.defineProperty(HTMLImageElement.prototype, 'src', {
+  ...imageSrc,
+  set(this: HTMLImageElement, url: string) {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#f7b267"/><circle cx="20" cy="16" r="7" fill="#fff"/><path d="M6 40a14 14 0 0 1 28 0" fill="#fff"/></svg>';
+    imageSrc.set!.call(this, /\.cdninstagram\.com\//.test(url) ? `data:image/svg+xml,${encodeURIComponent(svg)}` : url);
+  },
+});
 
 // ---- sample data export -------------------------------------------------------------------
 
@@ -84,137 +108,46 @@ function makeSampleExport(): File {
 
 Object.assign(window, { fake, makeSampleExport });
 
-// ---- direct messages (DOM shaped like Instagram's) ----------------------------------------
+// ---- direct messages (the page itself: dev/fakeMessenger.ts) --------------------------------
 
-interface Dm { id: number; mine: boolean; text: string }
-const conversations = new Map<string, { name: string; messages: Dm[]; older: number }>();
-let dmSeq = 0;
-for (const [id, name, count] of [['1001', 'tom_travel', 45], ['1002', 'lea.photo', 12]] as const) {
-  const messages: Dm[] = Array.from({ length: count }, (_, i) => ({
-    id: ++dmSeq, mine: i % 3 !== 0, text: ['salut !', 'tu fais quoi ce soir ?', 'mdr', 'regarde ça', 'ok', 'à plus 👋'][i % 6],
-  }));
-  conversations.set(id, { name, messages, older: Math.floor(count * 0.6) });
-}
+const direct = fake.state.direct;
+const isMine = (m: FakeMessage) => m.senderId === fake.state.me.pk;
+let messenger: FakeMessenger | null = null;
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
-
-function rowHtml(m: Dm) {
-  return `<div class="dm-row" data-dm="${m.id}">
-    <div class="dm-line" style="display:flex;justify-content:${m.mine ? 'flex-end' : 'flex-start'}">
-      <div role="none" class="bubble ${m.mine ? 'mine' : ''}"><span dir="auto">${esc(m.text)}</span></div>
-    </div></div>`;
-}
+// Like the real page: what is unsent elsewhere, by the script for instance, leaves the screen.
+let drawn = '';
+setInterval(() => {
+  const now = direct.threads.map(t => t.messages.length).join();
+  if (now !== drawn) messenger?.refresh();
+  drawn = now;
+}, 400);
 
 function renderConversation(main: HTMLElement, threadId: string) {
-  const conv = conversations.get(threadId);
-  if (!conv) {
+  const thread = direct.threads.find(t => t.key === threadId);
+  if (!thread) {
     main.innerHTML = '<div class="empty">Conversation introuvable</div>';
     return;
   }
-  const visible = conv.messages.slice(conv.older);
-  main.innerHTML = `
-    <div data-pagelet="IGDThreadHeader" class="dm-header"><a href="/${esc(conv.name)}/"><h2><span dir="auto">${esc(conv.name)}</span></h2></a></div>
-    <div data-pagelet="IGDMessagesList" class="dm-list">
-      <div class="dm-scroll"><div class="dm-rows">${visible.map(rowHtml).join('')}</div></div>
-    </div>
-    <div class="composer" contenteditable="true" role="textbox">Votre message…</div>`;
-  const scroller = main.querySelector<HTMLElement>('.dm-scroll')!;
-  const rows = main.querySelector<HTMLElement>('.dm-rows')!;
-  scroller.scrollTop = scroller.scrollHeight;
-  let loading = false;
-  scroller.addEventListener('scroll', () => {
-    if (loading || scroller.scrollTop > 40 || conv.older === 0) return;
-    loading = true;
-    const bar = document.createElement('div');
-    bar.setAttribute('role', 'progressbar');
-    bar.className = 'progress';
-    rows.prepend(bar);
-    setTimeout(() => {
-      bar.remove();
-      const from = Math.max(0, conv.older - 15);
-      const older = conv.messages.slice(from, conv.older);
-      conv.older = from;
-      const before = scroller.scrollHeight;
-      rows.insertAdjacentHTML('afterbegin', older.map(rowHtml).join(''));
-      scroller.scrollTop += scroller.scrollHeight - before;
-      loading = false;
-    }, 700);
+  messenger = mountMessenger(main, thread, {
+    me: fake.state.me,
+    // ?screen=refuse: what is unsent by clicking comes back, from the Nth one (?dmat=N).
+    unsend: () => screenResult() === 'ok',
+    unsendMs: Number(params.get('slow') ?? 400),
+    // ?delta=ms: an unsent message shows up again for that long, like on the real page.
+    deltaMs: params.has('delta') ? Number(params.get('delta')) : undefined,
+    react: (params.get('react') ?? 'full') as 'full' | 'none' | 'vague',
+    openAt: params.has('open') ? Number(params.get('open')) : undefined,
   });
-
-  // Hovering a message shows its toolbar, like Instagram (React renders it on hover only).
-  rows.addEventListener('mouseover', e => {
-    const row = (e.target as Element).closest<HTMLElement>('.dm-row');
-    if (!row || row.querySelector('.dm-more')) return;
-    rows.querySelectorAll('.dm-more').forEach(x => x.remove());
-    const m = conv.messages.find(x => x.id === Number(row.dataset.dm));
-    row.querySelector('.dm-line')!.insertAdjacentHTML(m?.mine ? 'afterbegin' : 'beforeend',
-      `<div class="dm-more" role="button" tabindex="0" aria-label="See more options for message from ${m?.mine ? fake.state.me.username : conv.name}">⋯</div>`);
-  });
-
-  main.onclick = e => {
-    const target = e.target as HTMLElement;
-    const more = target.closest<HTMLElement>('.dm-more');
-    if (more) {
-      closePopups();
-      const row = more.closest<HTMLElement>('.dm-row')!;
-      const m = conv.messages.find(x => x.id === Number(row.dataset.dm))!;
-      const menu = document.createElement('div');
-      menu.setAttribute('role', 'menu');
-      menu.className = 'dm-menu';
-      menu.innerHTML = `<div role="menuitem" tabindex="0"><span>Forward</span></div><div role="menuitem" tabindex="0"><span>Copy</span></div>`
-        + (m.mine ? `<div role="menuitem" tabindex="0" data-unsend="${m.id}"><span>Unsend</span></div>` : '<div role="menuitem" tabindex="0"><span>Report</span></div>');
-      document.body.appendChild(menu);
-      const r = more.getBoundingClientRect();
-      Object.assign(menu.style, { left: `${Math.max(8, r.left - 140)}px`, top: `${r.bottom + 4}px` });
-    }
-  };
+  Object.assign(window, { messenger });
 }
-
-function closePopups() {
-  document.querySelectorAll('.dm-menu, .dm-dialog-wrap').forEach(x => x.remove());
-}
-
-document.addEventListener('click', e => {
-  const target = e.target as HTMLElement;
-  const item = target.closest<HTMLElement>('[data-unsend]');
-  if (item) {
-    const id = Number(item.dataset.unsend);
-    closePopups();
-    const wrap = document.createElement('div');
-    wrap.className = 'dm-dialog-wrap';
-    wrap.innerHTML = `<div role="dialog" class="dm-dialog"><h3>Unsend message?</h3><p>This will remove the message for everyone.</p>
-      <button type="button" data-confirm="${id}">Unsend</button><button type="button" data-cancel>Cancel</button></div>`;
-    document.body.appendChild(wrap);
-    return;
-  }
-  const confirm = target.closest<HTMLElement>('[data-confirm]');
-  if (confirm) {
-    const id = Number(confirm.dataset.confirm);
-    setTimeout(() => {
-      for (const conv of conversations.values()) {
-        const i = conv.messages.findIndex(m => m.id === id);
-        if (i >= 0) {
-          conv.messages.splice(i, 1);
-          if (i < conv.older) conv.older--;
-        }
-      }
-      document.querySelector(`.dm-row[data-dm="${id}"]`)?.remove();
-      closePopups();
-    }, 250);
-    return;
-  }
-  if (target.closest('[data-cancel]')) closePopups();
-  else if (!target.closest('.dm-menu, .dm-more, #uninstagram')) closePopups();
-});
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closePopups();
-});
 
 // ---- page shell ------------------------------------------------------------------------------
 
 function render() {
   const app = document.getElementById('app')!;
   const main = app.querySelector<HTMLElement>('main')!;
+  messenger?.close();
+  messenger = null;
   const thread = /^\/direct\/t\/([^/]+)/.exec(location.pathname)?.[1];
   app.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === location.pathname
     || (a.getAttribute('href')!.startsWith('/direct/t/') && location.pathname === a.getAttribute('href'))));
@@ -231,6 +164,7 @@ function showState() {
   el.textContent = [
     `commentaires (à moi) : ${st.comments.filter(c => c.mine && !st.deletedComments.has(c.id)).length}`,
     `j’aime : ${st.likes.length}`, `enregistrés : ${st.saved.size}`, `abonnements : ${st.following.size}`, `abonnés : ${st.followers.size}`,
+    `messages (à moi) : ${direct.threads.map(t => `${t.users[0].username} ${t.messages.filter(isMine).length}/${t.messages.length}`).join(', ')}`,
     `publications : ${st.own.length - st.archived.size - st.deletedPosts.size} (archivées : ${st.archived.size}, supprimées : ${st.deletedPosts.size})`, '', ...st.log.slice(-8),
   ].join('\n');
 }
@@ -239,6 +173,9 @@ function alertDev(text: string) {
   const el = document.getElementById('dev-alerts');
   if (el) el.textContent = `⚠ ${text} (${new Date().toLocaleTimeString()})`;
 }
+
+// The block every signed-in page carries: name and picture of the account.
+if (params.get('viewer') !== 'none') document.documentElement.insertAdjacentHTML('beforeend', viewerScript(fake.state.me));
 
 document.addEventListener('DOMContentLoaded', () => {
   if (location.pathname === '/dev/playground.html') history.replaceState(null, '', '/');

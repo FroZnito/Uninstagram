@@ -4,6 +4,8 @@
  * aliases Instagram ships since late 2026. Never talks to the network.
  */
 
+import { createFakeDirect, seedThreads, type DirectOptions } from './fakeDirect';
+
 export interface FakeOptions {
   latency: number;
   /** Answer 429 every N state-changing requests (0 = never). */
@@ -18,6 +20,12 @@ export interface FakeOptions {
   profileRoutes?: 'ok' | 'throttled' | 'silent';
   /** /accounts/edit/web_form_data/: 429 for good, never answers, or "log in again". */
   accountForm?: 'ok' | 'throttled' | 'silent' | 'loggedOut';
+  /** The home page never answers. */
+  homePage?: 'ok' | 'silent';
+  /** HTML pages carry the signed-in account (PolarisViewer), like the real site. */
+  pageViewer?: boolean;
+  /** Direct messages over GraphQL; 'down' = the operations are refused (page fallback). */
+  direct?: DirectOptions | 'down';
 }
 
 const ORIGIN = typeof location !== 'undefined' ? location.origin : 'https://www.instagram.com';
@@ -80,7 +88,10 @@ export function createFakeInstagram(opts: FakeOptions) {
   const archived = new Set<string>();
   const deletedPosts = new Set<string>();
 
-  const state = { me, users, posts, comments, likes, following, followers, saved, own, archived, deletedPosts, deletedComments: new Set<string>(), log: [] as string[] };
+  const direct = createFakeDirect(me, opts.direct === 'down' ? { docs: { detail: [], list: [], unsend: [] } } : opts.direct);
+  seedThreads(direct);
+
+  const state = { direct, me, users, posts, comments, likes, following, followers, saved, own, archived, deletedPosts, deletedComments: new Set<string>(), log: [] as string[] };
 
   let writes = 0;
   let batches = 0;
@@ -313,21 +324,39 @@ export function createFakeInstagram(opts: FakeOptions) {
     require("x", [["DTSGInitialData",[],{"token":"NAfake-dtsg-token:17:1765400000"}],["LSD",[],{"token":"fakeLsd123"}],
     ["WebBloksVersioningID",[],{"versioningID":"${'ab12'.repeat(16)}"}]]);</script></head><body></body></html>`;
 
+  const homeHtml = () => `<!DOCTYPE html><html><head></head><body>${opts.pageViewer ? viewerScript(me) : ''}</body></html>`;
+
   async function fetchImpl(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, ORIGIN);
     const method = (init.method ?? 'GET').toUpperCase();
     const headers = new Headers(init.headers);
     await new Promise(r => setTimeout(r, opts.latency * (0.6 + Math.random() * 0.8)));
     if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if ((opts.profileRoutes === 'silent' && PROFILE_ROUTES.test(url.pathname)) || (opts.accountForm === 'silent' && url.pathname === ACCOUNT_FORM)) {
+    if ((opts.profileRoutes === 'silent' && PROFILE_ROUTES.test(url.pathname)) || (opts.accountForm === 'silent' && url.pathname === ACCOUNT_FORM)
+      || (opts.homePage === 'silent' && url.pathname === '/')) {
       return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
     }
     if (url.pathname.startsWith('/your_activity/')) return new Response(ACTIVITY_HTML, { headers: { 'content-type': 'text/html' } });
+    if (url.pathname === '/') return new Response(homeHtml(), { headers: { 'content-type': 'text/html' } });
+    if (url.pathname === '/api/graphql') return direct.handle(new URLSearchParams(String(init.body ?? '')));
     if (url.pathname === '/async/wbloks/fetch/') return handleBloks(url, new URLSearchParams(String(init.body ?? '')));
     return handleRest(method, url, headers);
   }
 
   return { state, fetch: fetchImpl, rnd };
+}
+
+/** The inline JSON block of every signed-in page that names the account (keys move around: never rely on their order). */
+export function viewerScript(me: { pk: string; username: string; full_name: string }, picture = 'https://scontent-cdg4-1.cdninstagram.com/v/t51/me_hd.jpg?x=1') {
+  const data = {
+    biography: 'J’aime les {accolades} et les "guillemets"', id: me.pk, profile_pic_url: picture.replace('_hd', ''), profile_pic_url_hd: picture,
+    username: me.username, full_name: me.full_name,
+  };
+  const block = { require: [['ScheduledServerJS', 'handle', null, [{ __bbox: { define: [
+    ['SiteData', [], { hsi: '1' }, 317],
+    ['PolarisViewer', [], { ca_ab1709_autoplay_rollout_enabled: false, data, id: me.pk }, 7365],
+  ] } }]]] };
+  return `<script type="application/json" data-content-len="1" data-sjs>${JSON.stringify(block).replace(/\//g, '\\/')}</script>`;
 }
 
 export type FakeInstagram = ReturnType<typeof createFakeInstagram>;

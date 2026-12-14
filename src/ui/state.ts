@@ -1,5 +1,7 @@
 import { computed, effect, signal } from '@preact/signals';
 import type { ParsedExport } from '../core/datapackage';
+import type { DmListing } from '../core/dms';
+import type { HaltReason } from '../core/api';
 import {
   CleanEngine, type EngineOptions, type EngineStats, type EngineStatus, type Job, type LogLevel, type PostAction,
 } from '../core/engine';
@@ -7,7 +9,7 @@ import { defaultFilter, type ItemFilter } from '../core/filters';
 import type { Category, IgUser, ItemRecord } from '../core/types';
 import { currentLang, detectLang, type Params } from '../i18n';
 import type { IgLocation } from '../platform/igDom';
-import { load, save } from '../platform/storage';
+import { load, onStored, remove, save } from '../platform/storage';
 
 // ---- settings ----------------------------------------------------------------
 
@@ -85,6 +87,8 @@ export const settings = signal<Settings>(defaultSettings);
 export const filter = signal<UiFilter>(defaultUiFilter());
 
 export const updateSettings = (patch: Partial<Settings>) => (settings.value = { ...settings.value, ...patch });
+/** Instagram may be why the rules are off: only the user turns them back on. */
+export const resetSettings = () => (settings.value = { ...defaultSettings, auto: settings.peek().auto });
 export const updateFilter = (patch: Partial<UiFilter>) => (filter.value = { ...filter.value, ...patch });
 
 export function activeFilterCount(f: UiFilter): number {
@@ -158,6 +162,9 @@ export interface Preset {
 
 export const presets = signal<Preset[]>([]);
 
+/** Presets as stored, which another tab may have changed. */
+export const storedPresets = () => load<Preset[]>('presets', presets.peek());
+
 // ---- automatic cleanup rules -------------------------------------------------------------
 
 export interface AutoRule {
@@ -169,12 +176,20 @@ export interface AutoRule {
   /** Never 'dms': a rule can't rely on a conversation being open. */
   categories: Category[];
   postAction: PostAction;
+  /** Id of the account the rule was made for: it never runs on another one. Missing in rules made before 1.1. */
+  account?: string;
+  /** It was running before the update to 1.1, which paused it: the user has not seen that yet. */
+  pausedByUpdate?: boolean;
   createdAt: number;
   lastRunAt: number | null;
-  lastResult: { at: number; done: number; failed: number; stopped?: boolean; error?: string } | null;
+  /** `running`: how far it was when last noted. Stopped, then, if nothing more comes. */
+  lastResult: { at: number; done: number; failed: number; stopped?: boolean; running?: boolean; error?: string } | null;
 }
 
 export const rules = signal<AutoRule[]>([]);
+
+/** Rules as stored, which another tab may have changed. Those made before 1.1 wait to be tied to an account. */
+export const storedRules = () => load<AutoRule[]>('rules', rules.peek()).map(r => (r.account || !r.enabled ? r : { ...r, enabled: false, pausedByUpdate: true }));
 
 export type RunKind = 'delete' | 'preview' | 'auto';
 
@@ -215,6 +230,15 @@ export class ListStore<T> {
     }
   }
 
+  /** Removes the most recent entry that matches. */
+  drop(match: (item: T) => boolean) {
+    let at = this.items.length - 1;
+    while (at >= 0 && !match(this.items[at])) at--;
+    if (at < 0) return;
+    this.items.splice(at, 1);
+    this.version.value++;
+  }
+
   clear() {
     this.items = [];
     this.version.value++;
@@ -230,30 +254,88 @@ export interface LogEntry {
   sensitive?: boolean;
 }
 
+/** How a cleanup ended. */
+export interface RunOutcome {
+  jobs: Job[];
+  stats: EngineStats;
+  recent: ItemRecord[];
+}
+
 export const run = {
   status: signal<EngineStatus>('idle'),
   kind: signal<RunKind>('delete'),
-  /** Name of the automatic rule behind the current/last run. */
-  ruleName: signal<string | null>(null),
+  /** The automatic rule behind the current/last run. */
+  rule: signal<{ id: string; name: string } | null>(null),
+  /** The user's last cleanup. Kept apart: a rule may start right after it. */
+  last: signal<RunOutcome | null>(null),
+  /** While a rule runs, or after it: show it in place of the user's last cleanup. */
+  showRule: signal(false),
+  /** Another Instagram tab is cleaning. */
+  elsewhere: signal(false),
   stats: signal<EngineStats>(CleanEngine.emptyStats()),
   jobs: signal<Job[]>([]),
+  /** Direct messages are read and cleaned through the open page: the conversation must stay open. */
+  onScreen: signal(false),
   recent: new ListStore<ItemRecord>(40),
 };
 
 export const logs = new ListStore<LogEntry>(3000);
 export const archive = new ListStore<ItemRecord>();
+
+/** An account can be in two lists at once: the category is part of the identity. */
+export const recordId = (r: { category: Category; key: string }) => `${r.category}:${r.key}`;
+
+export interface Ticks {
+  all: boolean;
+  except: Set<string>;
+}
+export const isTicked = (r: ItemRecord, ticks = preview.ticks.value) => ticks.all !== ticks.except.has(recordId(r));
+
 export const preview = {
   results: new ListStore<ItemRecord>(),
-  /** Keys the user unticked; everything else is selected. */
-  excluded: signal<Set<string>>(new Set()),
+  /** Everything is ticked but the exceptions, or nothing is but them: also decides for what is found later. */
+  ticks: signal<Ticks>({ all: true, except: new Set() }),
+  /** How the preview ended. Kept apart: an automatic rule may run while its results are on screen. */
+  outcome: signal<{ failed: Job[]; halted: HaltReason | null; stopped: boolean } | null>(null),
+  /** Username in the data export the results come from. */
+  exportOf: null as string | null,
+  /** What was read of the conversation, when the preview has messages. */
+  dms: signal<DmListing | null>(null),
+  /** Account the results belong to. */
+  account: null as string | null,
 };
 
 export interface SessionSnapshot {
   savedAt: number;
+  /** Account it was started on: never resumed on another one. */
+  account: string;
   options: EngineOptions;
+  oldestFirst?: boolean;
   jobs: Job[];
+  /** Items picked by the user that did not fit: they will not be resumed. */
+  dropped?: number;
+  /** Items cleaned before the interruption that are too many to be checked again. */
+  unverified?: number;
 }
-export const savedSession = signal<SessionSnapshot | null>(null);
+/** Interrupted cleanups, one per account. */
+export const sessions = signal<Record<string, SessionSnapshot>>({});
+/** The one of the account logged in. */
+export const savedSession = computed<SessionSnapshot | null>(() => sessions.value[ig.me.value?.pk ?? ''] ?? null);
+
+const storedSessions = () => load<Record<string, SessionSnapshot>>('sessions', {});
+
+/** Another tab may have finished a cleanup, or forgotten it. */
+export const reloadSessions = () => (sessions.value = storedSessions());
+
+/** False when there is no room for it: nothing changes then. */
+export function saveSession(account: string, snapshot: SessionSnapshot | null): boolean {
+  const all = { ...storedSessions() };
+  if (snapshot) all[account] = snapshot;
+  else delete all[account];
+  if (!save('sessions', all, true)) return false;
+  sessions.value = all;
+  return true;
+}
 
 // ---- data export ----------------------------------------------------------------------------
 
@@ -277,8 +359,16 @@ export const toasts = signal<Toast[]>([]);
 
 export interface ConfirmDialog {
   categories: Category[];
+  /** Conversations about to be cleaned. */
+  conversations: string[];
   count: number | null;
   postAction: PostAction;
+  /** The items come from the data export of another account, or maybe so when the name of this one is not known. */
+  exportOf?: { owner: string; sure: boolean };
+  /** Jobs left in an interrupted cleanup that this one will replace. */
+  forgets: number;
+  /** Resuming: lists without dates that will be read again, with what was added since. */
+  relists: string[];
   resolve: (ok: boolean) => void;
 }
 export const confirmDialog = signal<ConfirmDialog | null>(null);
@@ -293,18 +383,25 @@ export function initState() {
   ui.filtersOpen.value = load('filtersOpen', true);
   target.categories.value = load<Category[]>('categories', ['comments']);
   target.postAction.value = load<PostAction>('postAction', 'archive');
-  presets.value = load<Preset[]>('presets', []);
-  rules.value = load<AutoRule[]>('rules', []);
-  savedSession.value = load<SessionSnapshot | null>('session', null);
+  presets.value = storedPresets();
+  rules.value = storedRules();
+  reloadSessions();
+  // Interrupted cleanups saved before 1.1 don't say which account they belong to.
+  remove('session');
 
-  effect(() => save('settings', settings.value));
-  effect(() => save('filter', filter.value));
-  effect(() => save('tab', ui.tab.value));
-  effect(() => save('filtersOpen', ui.filtersOpen.value));
-  effect(() => save('categories', target.categories.value));
-  effect(() => save('postAction', target.postAction.value));
-  effect(() => save('presets', presets.value));
-  effect(() => save('rules', rules.value));
+  effect(() => void save('settings', settings.value));
+  effect(() => void save('filter', filter.value));
+  effect(() => void save('tab', ui.tab.value));
+  effect(() => void save('filtersOpen', ui.filtersOpen.value));
+  effect(() => void save('categories', target.categories.value));
+  effect(() => void save('postAction', target.postAction.value));
+  effect(() => void save('presets', presets.value));
+  effect(() => void save('rules', rules.value));
+  // The other Instagram tabs follow: switching the rules off in one must stop them all.
+  onStored('presets', () => (presets.value = storedPresets()));
+  onStored('sessions', reloadSessions);
+  onStored('settings', () => (settings.value = { ...defaultSettings, ...load('settings', defaultSettings) }));
+  onStored('rules', () => (rules.value = storedRules()));
   effect(() => {
     const lang = settings.value.lang;
     currentLang.value = lang === 'auto' ? detectLang() : lang;

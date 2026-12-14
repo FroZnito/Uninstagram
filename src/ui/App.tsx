@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { formatDuration } from '../core/util';
-import { fmt, t } from '../i18n';
+import { fmt, t, type I18nKey } from '../i18n';
 import {
   buildTargets, deletePreviewSelection, dismissToast, packageMatches, pause, resume, startClean, startPackageClean, stop,
   TYPE_TO_CONFIRM_ABOVE,
@@ -9,7 +9,7 @@ import { accountName, CATEGORY_ICON, categoryLabel, safeImage } from './format';
 import * as S from './state';
 import { APP_NAME, AUTHOR, BRAND, SHORTCUT_LABEL } from './constants';
 import { Icon, type IconName } from './components/Icon';
-import { Avatar, Button, Progress } from './components/primitives';
+import { Avatar, Banner, Button, Progress } from './components/primitives';
 import { ArchivePage } from './pages/ArchivePage';
 import { LogsPage } from './pages/LogsPage';
 import { AutoPage } from './pages/AutoPage';
@@ -180,14 +180,13 @@ function RunBar() {
   const preview = S.run.kind.value === 'preview';
   return (
     <div class="runbar">
-      {S.run.kind.value === 'auto' && S.run.ruleName.value && (
-        <span class="pill accent nowrap">{t('auto.running', { name: S.run.ruleName.value })}</span>
-      )}
+      {S.run.rule.value && <span class="pill accent nowrap">{t('auto.running', { name: S.run.rule.value.name })}</span>}
       <Progress value={pct} tone={preview ? undefined : 'danger'} paused={status === 'paused'} />
       <span class="txt">
-        {fmt(preview ? stats.matched : stats.done)}
+        {/* Same figures as the bar: what was dealt with, whatever came out of it. */}
+        {fmt(stats.total !== null ? stats.processed : preview ? stats.matched : stats.done)}
         {stats.total !== null && ` / ${fmt(stats.total)}`}
-        {stats.etaMs !== null && ` · ~${formatDuration(stats.etaMs)}`}
+        {stats.limitedUntil !== null ? ` · ${t('run.limitedShort')}` : stats.etaMs !== null && ` · ~${formatDuration(stats.etaMs)}`}
       </span>
       {status === 'paused'
         ? <Button small variant="primary" icon="play" onClick={resume}>{t('action.resume')}</Button>
@@ -197,6 +196,7 @@ function RunBar() {
         <Button small variant="ghost" title={t('action.details')} icon="chevronLeft" onClick={() => {
           S.ui.tab.value = 'wipe';
           S.ui.wipeView.value = preview ? 'results' : 'run';
+          S.run.showRule.value = !!S.run.rule.value;
         }} />
       )}
     </div>
@@ -221,8 +221,8 @@ function WipeActions() {
 
 function ResultsActions() {
   S.preview.results.version.value;
-  const excluded = S.preview.excluded.value;
-  const n = S.preview.results.items.length - S.preview.results.items.filter(r => excluded.has(r.key)).length;
+  const ticks = S.preview.ticks.value;
+  const n = S.preview.results.items.filter(r => S.isTicked(r, ticks)).length;
   return (
     <>
       <Button variant="ghost" icon="chevronLeft" onClick={() => (S.ui.wipeView.value = 'form')}>{t('action.back')}</Button>
@@ -254,6 +254,15 @@ function PackageActions() {
 
 // ---- confirm dialog -----------------------------------------------------------------------
 
+/** What becomes of each kind of item. */
+export function consequences({ categories, postAction }: Pick<S.ConfirmDialog, 'categories' | 'postAction'>): I18nKey[] {
+  const out: I18nKey[] = [];
+  if (categories.some(c => c !== 'posts' && c !== 'dms')) out.push('confirm.irreversible');
+  if (categories.includes('dms')) out.push('confirm.irreversibleDms');
+  if (categories.includes('posts')) out.push(postAction === 'delete' ? 'confirm.irreversiblePosts' : 'confirm.archivedPosts');
+  return out;
+}
+
 function ConfirmDialog() {
   const d = S.confirmDialog.value;
   const [typed, setTyped] = useState('');
@@ -264,7 +273,7 @@ function ConfirmDialog() {
   }, [!!d]);
   if (!d) return null;
   // Unfollowing everyone or deleting posts can't be undone: always ask for the word there.
-  const heavy = d.categories.includes('following') || d.categories.includes('followers') || (d.categories.includes('posts') && d.postAction === 'delete');
+  const heavy = !!d.exportOf || d.categories.includes('following') || d.categories.includes('followers') || (d.categories.includes('posts') && d.postAction === 'delete');
   const needsWord = heavy || d.count === null || d.count > TYPE_TO_CONFIRM_ABOVE;
   const word = t('confirm.word');
   const canConfirm = !needsWord || typed.trim().toUpperCase() === word;
@@ -277,10 +286,20 @@ function ConfirmDialog() {
             <span class="pill"><Icon name={CATEGORY_ICON[c]} size="sm" />{c === 'posts' && d.postAction === 'archive' ? t('cat.postsArchive') : categoryLabel(c)}</span>
           ))}
         </div>
+        {d.conversations.map(name => <p class="priv"><b>{name}</b></p>)}
+        {d.exportOf && (
+          <Banner tone="danger" icon="alert" title={t(d.exportOf.sure ? 'confirm.otherExport' : 'confirm.unsureExport')}>
+            {t(d.exportOf.sure ? 'confirm.otherExportHint' : 'confirm.unsureExportHint', {
+              owner: d.exportOf.owner, me: d.exportOf.sure ? S.ig.me.value?.username ?? '' : accountName(S.ig.me.value),
+            })}
+          </Banner>
+        )}
+        {d.relists.length > 0 && <Banner tone="warn" icon="history">{t('confirm.relists', { what: d.relists.join(', ') })}</Banner>}
+        {d.forgets > 0 && <Banner tone="warn" icon="history">{t('confirm.forgets', { n: d.forgets })}</Banner>}
         <p class="big-num">
           {d.count !== null ? t('confirm.count', { count: fmt(d.count) }) : t('confirm.countUnknown')}
         </p>
-        <p>{t(d.categories.includes('posts') && d.postAction === 'delete' ? 'confirm.irreversiblePosts' : 'confirm.irreversible')}</p>
+        {consequences(d).map(key => <p key={key}>{t(key)}</p>)}
         <label class="row small" style={{ cursor: 'pointer' }}>
           <input type="checkbox" class="check" checked={S.settings.value.archive} onChange={e => S.updateSettings({ archive: e.currentTarget.checked })} />
           {t('confirm.archive')}
